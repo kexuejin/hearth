@@ -50,7 +50,7 @@
         ["bash", "-n", "scripts/generate-kmp-bindings.sh"],
         ["bash", "-n", "scripts/publish-maven-local.sh"],
         ["bash", "-n", "scripts/build-xcframework.sh"],
-        ["env", "HEARTH_ALLOW_DIRTY_PUBLISH=1", "bash", "scripts/publish-maven-local.sh", "--check"]
+        ["bash", "scripts/publish-maven-local.sh", "--check"]
       ]
     },
     "regen_baseline": {

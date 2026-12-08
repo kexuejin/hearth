@@ -10,5 +10,6 @@ Cargo.lock
 *.node
 bindings/hearth-kmp/build/
 bindings/hearth-kmp/.gradle/
+bindings/hearth-kmp/.kotlin/
 bindings/hearth-kmp/src/androidMain/jniLibs/
 bindings/hearth-node/node_modules/
