@@ -1,0 +1,12 @@
+[package]
+name = "hearth-proto"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-IO protocol types, event vocabulary, and structured error codes for Hearth"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

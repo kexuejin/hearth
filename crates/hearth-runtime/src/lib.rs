@@ -1,0 +1,18 @@
+//! `hearth-runtime`: Native `tokio` runtime driving `hearth-core`.
+
+pub mod driver;
+pub mod mcp;
+pub mod persistence;
+pub mod skill_fs;
+pub mod tools;
+pub mod workspace;
+
+pub use driver::{CancelToken, HostCallbacks, RuntimeConfig, RuntimeDriver};
+pub use mcp::McpStdioClient;
+pub use persistence::{JsonlPersistence, SessionIndex, SessionRecord};
+pub use skill_fs::{default_skill_roots, scan_skill_roots, ScannedSkill, SkillLock, SkillScanReport};
+pub use tools::{RuntimeTool, ToolRouter};
+pub use workspace::{
+    compose_system_prompt_with_workspace, load_workspace_instructions, WorkspaceInstructions,
+    MAX_WORKSPACE_INSTRUCTIONS_BYTES,
+};

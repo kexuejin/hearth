@@ -1,0 +1,14 @@
+/target
+/build
+Cargo.lock
+.DS_Store
+*.xcframework
+*.aar
+*.so
+*.dylib
+*.dll
+*.node
+bindings/hearth-kmp/build/
+bindings/hearth-kmp/.gradle/
+bindings/hearth-kmp/src/androidMain/jniLibs/
+bindings/hearth-node/node_modules/

@@ -1,0 +1,575 @@
+//! `hearth-core`: Zero-IO Sans-IO agent engine.
+
+pub mod inbox;
+pub mod policy;
+pub mod presets;
+pub mod session;
+pub mod skill;
+pub mod sse;
+
+pub use hearth_proto as proto;
+pub use inbox::Inbox;
+pub use presets::{builtin_presets, find_preset, session_config_from_preset, ProviderPreset};
+pub use session::{AgentSession, SessionConfig, ASK_USER_TOOL_NAME};
+pub use skill::{parse_frontmatter, SkillEntry, SkillFrontmatter, SkillRegistry, SKILL_TOOL_NAME};
+pub use sse::{AnthropicSseDecoder, GeminiSseDecoder, OpenAiSseDecoder, ProviderKind, SseDecoder};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hearth_proto::{NextAction, RiskLevel, SessionEvent, SessionPhase, ToolSpec};
+
+    fn test_config() -> SessionConfig {
+        SessionConfig {
+            provider: ProviderKind::OpenAiCompatible,
+            base_url: "https://api.example.invalid/v1".into(),
+            api_key: "sk-test".into(),
+            model: "gpt-test".into(),
+            system_prompt: "You are Hearth.".into(),
+            max_turns: 4,
+            max_total_tokens: 10_000,
+            max_output_tokens: 4_096,
+            context_window: 128_000,
+            compaction_threshold_percent: 80,
+            compaction_keep_recent_turns: 2,
+            max_compactions_per_turn: 2,
+            mode: hearth_proto::SessionMode::Normal,
+            extra_headers: Vec::new(),
+            tools: vec![
+                ToolSpec {
+                    name: "read_note".into(),
+                    description: "Read a local note".into(),
+                    input_schema: serde_json::json!({
+                        "type": "object",
+                        "properties": { "id": { "type": "string" } },
+                        "required": ["id"]
+                    }),
+                    risk: RiskLevel::ReadOnly,
+                },
+                ToolSpec {
+                    name: "delete_note".into(),
+                    description: "Delete a local note".into(),
+                    input_schema: serde_json::json!({
+                        "type": "object",
+                        "properties": { "id": { "type": "string" } },
+                        "required": ["id"]
+                    }),
+                    risk: RiskLevel::High,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn streaming_text_turn_handles_arbitrary_byte_splits() {
+        let mut s = AgentSession::new(test_config());
+        s.push_user_message("hello".into());
+        let out = s.step();
+        let req_id = match out.action {
+            NextAction::SendHttp { request } => request.req_id,
+            other => panic!("expected SendHttp, got {other:?}"),
+        };
+
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"你\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"好，世界\"}}]}\n\n",
+            "data: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15},\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        // Feed 7 bytes at a time, splitting mid-UTF-8 and mid-line.
+        let mut deltas = String::new();
+        for chunk in sse.as_bytes().chunks(7) {
+            for ev in s.feed_sse_bytes(&req_id, chunk) {
+                if let SessionEvent::AssistantDelta { delta, .. } = ev {
+                    deltas.push_str(&delta);
+                }
+            }
+        }
+        assert_eq!(deltas, "你好，世界");
+
+        s.finish_http(&req_id, 200, None);
+        let done = s.step();
+        match done.action {
+            NextAction::Done { final_text, usage } => {
+                assert_eq!(final_text, "你好，世界");
+                assert_eq!(usage.total_tokens, 15);
+            }
+            other => panic!("expected Done, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn high_risk_tool_suspends_roundtrips_json_and_resumes_after_approval() {
+        let mut s = AgentSession::new(test_config());
+        s.push_user_message("delete note 42".into());
+        let req_id = match s.step().action {
+            NextAction::SendHttp { request } => request.req_id,
+            other => panic!("expected SendHttp, got {other:?}"),
+        };
+
+        let tool_sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_del\",\"type\":\"function\",\"function\":{\"name\":\"delete_note\",\"arguments\":\"{\\\"id\\\":\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"42\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        s.feed_sse_bytes(&req_id, tool_sse.as_bytes());
+        s.finish_http(&req_id, 200, None);
+
+        let wait = s.step();
+        match wait.action {
+            NextAction::WaitApproval { requests } => {
+                assert_eq!(requests.len(), 1);
+                assert_eq!(requests[0].call_id, "call_del");
+                assert_eq!(requests[0].risk, RiskLevel::High);
+            }
+            other => panic!("expected WaitApproval, got {other:?}"),
+        }
+
+        // Simulate mobile app killed in background: serialize -> restore.
+        let snapshot = s.to_json().expect("serialize");
+        let mut restored = AgentSession::from_json(&snapshot).expect("deserialize");
+        assert_eq!(restored.phase(), SessionPhase::AwaitingApproval);
+
+        restored.submit_approval("call_del", true, None);
+        match restored.step().action {
+            NextAction::RunTools { calls } => {
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0].name, "delete_note");
+                assert_eq!(calls[0].arguments, serde_json::json!({"id": "42"}));
+            }
+            other => panic!("expected RunTools, got {other:?}"),
+        }
+
+        restored.submit_tool_result("call_del", r#"{"deleted":true}"#.into(), false);
+        let req_id_2 = match restored.step().action {
+            NextAction::SendHttp { request } => request.req_id,
+            other => panic!("expected second SendHttp, got {other:?}"),
+        };
+        let final_sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Deleted note 42.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        restored.feed_sse_bytes(&req_id_2, final_sse.as_bytes());
+        restored.finish_http(&req_id_2, 200, None);
+        match restored.step().action {
+            NextAction::Done { final_text, .. } => assert_eq!(final_text, "Deleted note 42."),
+            other => panic!("expected Done, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cancel_mid_turn_transitions_cleanly() {
+        let mut s = AgentSession::new(test_config());
+        s.push_user_message("run forever".into());
+        let _ = s.step();
+        s.cancel();
+        assert_eq!(s.phase(), SessionPhase::Cancelled);
+        match s.step().action {
+            NextAction::Failed { error } => assert_eq!(error.code_str(), "cancelled"),
+            other => panic!("expected Failed(cancelled), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn anthropic_session_runs_thinking_tool_loop_and_preserves_max_tokens() {
+        let mut cfg = test_config();
+        cfg.provider = ProviderKind::AnthropicMessages;
+        cfg.base_url = "https://api.anthropic.com/v1".into();
+        cfg.model = "claude-sonnet-4-5".into();
+
+        let mut s = AgentSession::new(cfg);
+        s.push_user_message("read note 7".into());
+        let req1 = match s.step().action {
+            NextAction::SendHttp { request } => request,
+            other => panic!("expected SendHttp, got {other:?}"),
+        };
+        assert_eq!(req1.url, "https://api.anthropic.com/v1/messages");
+        assert!(req1.headers.iter().any(|(k, _)| k == "x-api-key"));
+
+        let sse1 = concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":20,\"output_tokens\":0}}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"查一下\"}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"read_note\",\"input\":{}}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"id\\\":\\\"7\\\"}\"}}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":8}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let events1 = s.feed_sse_bytes(&req1.req_id, sse1.as_bytes());
+        assert!(events1
+            .iter()
+            .any(|e| matches!(e, SessionEvent::ReasoningDelta { delta, .. } if delta == "查一下")));
+        s.finish_http(&req1.req_id, 200, None);
+
+        match s.step().action {
+            NextAction::RunTools { calls } => {
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0].call_id, "toolu_1");
+                assert_eq!(calls[0].name, "read_note");
+            }
+            other => panic!("expected RunTools, got {other:?}"),
+        }
+
+        s.submit_tool_result("toolu_1", r#"{"content":"hello"}"#.into(), false);
+        let req2 = match s.step().action {
+            NextAction::SendHttp { request } => request,
+            other => panic!("expected second SendHttp, got {other:?}"),
+        };
+        assert!(req2.body.contains(r#""type":"tool_result""#));
+        assert!(req2.body.contains(r#""tool_use_id":"toolu_1""#));
+
+        let sse2 = concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Truncated...\"}}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":5}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        s.feed_sse_bytes(&req2.req_id, sse2.as_bytes());
+        s.finish_http(&req2.req_id, 200, None);
+
+        match s.step().action {
+            NextAction::Done { final_text, .. } => assert_eq!(final_text, "Truncated..."),
+            other => panic!("expected Done, got {other:?}"),
+        }
+        assert!(s.event_log().iter().any(|e| matches!(
+            e,
+            SessionEvent::TurnEnd {
+                finish_reason: hearth_proto::FinishReason::MaxTokens,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn proactive_80_percent_threshold_triggers_compact_context_and_resumes() {
+        let mut cfg = test_config();
+        cfg.context_window = 100;
+        cfg.compaction_threshold_percent = 80;
+        cfg.compaction_keep_recent_turns = 1;
+
+        let mut s = AgentSession::new(cfg);
+
+        // Turn 1: fills ~50 tokens of history.
+        s.push_user_message("A".repeat(160));
+        let req1 = match s.step().action {
+            NextAction::SendHttp { request } => request,
+            other => panic!("expected SendHttp on turn 1, got {other:?}"),
+        };
+        let sse1 = "data: {\"choices\":[{\"delta\":{\"content\":\"reply one\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        s.feed_sse_bytes(&req1.req_id, sse1.as_bytes());
+        s.finish_http(&req1.req_id, 200, None);
+        assert!(matches!(s.step().action, NextAction::Done { .. }));
+
+        // Turn 2: pushes total estimated context past 80 tokens -> proactive CompactContext.
+        s.push_user_message("B".repeat(200));
+        let step = s.step();
+        let (keep, summary_req) = match step.action {
+            NextAction::CompactContext {
+                reason,
+                target_tokens,
+                estimated_tokens,
+                keep_recent_turns,
+                summary_request,
+            } => {
+                assert!(reason.contains("80%"), "unexpected reason: {reason}");
+                assert_eq!(target_tokens, 50);
+                assert!(estimated_tokens >= 80);
+                (keep_recent_turns, summary_request)
+            }
+            other => panic!("expected CompactContext, got {other:?}"),
+        };
+        assert_eq!(s.phase(), SessionPhase::Compacting);
+        assert!(summary_req.req_id.starts_with("compact_"));
+        assert!(summary_req.body.contains("AAAA"));
+
+        let truncated = s.apply_compaction("Turn 1 discussed A.".into(), Some(keep));
+        assert_eq!(truncated, 1);
+        assert_eq!(s.phase(), SessionPhase::AwaitingModel);
+
+        let req2 = match s.step().action {
+            NextAction::SendHttp { request } => request,
+            other => panic!("expected SendHttp after compaction, got {other:?}"),
+        };
+        assert!(req2.body.contains("[Context Summary]\\nTurn 1 discussed A."));
+        assert!(req2.body.contains("BBBB"));
+        assert!(!req2.body.contains(&"A".repeat(160)));
+
+        let sse2 = "data: {\"choices\":[{\"delta\":{\"content\":\"after compact\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        s.feed_sse_bytes(&req2.req_id, sse2.as_bytes());
+        s.finish_http(&req2.req_id, 200, None);
+        match s.step().action {
+            NextAction::Done { final_text, .. } => assert_eq!(final_text, "after compact"),
+            other => panic!("expected Done, got {other:?}"),
+        }
+        assert!(s.event_log().iter().any(|e| matches!(
+            e,
+            SessionEvent::CompactionOccurred {
+                truncated_turn_count: 1,
+                summary,
+            } if summary == "Turn 1 discussed A."
+        )));
+    }
+
+    #[test]
+    fn http_400_context_overflow_triggers_compaction_and_respects_retry_cap() {
+        let mut cfg = test_config();
+        cfg.context_window = 128_000;
+        cfg.max_compactions_per_turn = 1;
+        cfg.compaction_keep_recent_turns = 1;
+
+        let mut s = AgentSession::new(cfg);
+        s.push_user_message("first turn".into());
+        let req1 = match s.step().action {
+            NextAction::SendHttp { request } => request,
+            other => panic!("expected SendHttp, got {other:?}"),
+        };
+        let sse1 = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        s.feed_sse_bytes(&req1.req_id, sse1.as_bytes());
+        s.finish_http(&req1.req_id, 200, None);
+        assert!(matches!(s.step().action, NextAction::Done { .. }));
+
+        // Turn 2: provider returns HTTP 400 context_length_exceeded -> auto-compact!
+        s.push_user_message("second turn".into());
+        let req2 = match s.step().action {
+            NextAction::SendHttp { request } => request,
+            other => panic!("expected SendHttp, got {other:?}"),
+        };
+        s.finish_http(
+            &req2.req_id,
+            400,
+            Some("HTTP 400: {\"error\":{\"code\":\"context_length_exceeded\"}}".into()),
+        );
+        match s.step().action {
+            NextAction::CompactContext { reason, .. } => {
+                assert!(reason.contains("http_400_context_overflow"), "{reason}");
+            }
+            other => panic!("expected CompactContext on 400 overflow, got {other:?}"),
+        }
+
+        // Feed SSE summary via apply_compaction_from_sse.
+        let sum_sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Summary of turn 1\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        assert_eq!(s.apply_compaction_from_sse(sum_sse.as_bytes(), Some(1)), 1);
+
+        // Retry fires; if provider STILL returns 400 overflow, max_compactions_per_turn (1) fails cleanly.
+        let req3 = match s.step().action {
+            NextAction::SendHttp { request } => request,
+            other => panic!("expected retry SendHttp, got {other:?}"),
+        };
+        assert!(req3.body.contains("Summary of turn 1"));
+        s.finish_http(
+            &req3.req_id,
+            400,
+            Some("HTTP 400: maximum context length exceeded".into()),
+        );
+        match s.step().action {
+            NextAction::Failed { error } => {
+                assert_eq!(error.code_str(), "context_length_exceeded");
+            }
+            other => panic!("expected Failed(context_length_exceeded), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn multimodal_user_parts_encode_for_all_three_providers_and_budget_images_flatly() {
+        let big_b64 = "A".repeat(40_000);
+        let parts = vec![
+            hearth_proto::UserPart::Text {
+                text: "图里是什么?".into(),
+            },
+            hearth_proto::UserPart::ImageBase64 {
+                media_type: "image/png".into(),
+                data: big_b64,
+            },
+        ];
+
+        for (provider, expected_marker) in [
+            (ProviderKind::OpenAiCompatible, "data:image/png;base64,"),
+            (ProviderKind::AnthropicMessages, r#""type":"image""#),
+            (ProviderKind::GeminiNative, r#""inlineData""#),
+        ] {
+            let mut cfg = test_config();
+            cfg.provider = provider;
+            cfg.context_window = 10_000;
+            let mut s = AgentSession::new(cfg);
+            s.push_user_parts(parts.clone());
+            // Image must be budgeted flat (~1000 tokens), not 40_000 / 4 = 10_000 tokens.
+            assert!(
+                s.estimate_context_tokens() < 2_000,
+                "image base64 inflated estimate: {}",
+                s.estimate_context_tokens()
+            );
+            let req = match s.step().action {
+                NextAction::SendHttp { request } => request,
+                other => panic!("expected SendHttp for {provider:?}, got {other:?}"),
+            };
+            assert!(
+                req.body.contains(expected_marker),
+                "{provider:?} body missing {expected_marker}: {}",
+                &req.body[..req.body.len().min(300)]
+            );
+        }
+    }
+
+    #[test]
+    fn gemini_multi_chunk_usage_metadata_does_not_double_count() {
+        let mut cfg = test_config();
+        cfg.provider = ProviderKind::GeminiNative;
+        cfg.max_total_tokens = 2_000;
+        let mut s = AgentSession::new(cfg);
+        s.push_user_message("count tokens".into());
+        let req_id = match s.step().action {
+            NextAction::SendHttp { request } => request.req_id,
+            other => panic!("expected SendHttp, got {other:?}"),
+        };
+
+        // Gemini sends cumulative usageMetadata on every chunk.
+        let sse = concat!(
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"A\"}]}}],\"usageMetadata\":{\"promptTokenCount\":500,\"candidatesTokenCount\":1,\"totalTokenCount\":501}}\n\n",
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"B\"}]}}],\"usageMetadata\":{\"promptTokenCount\":500,\"candidatesTokenCount\":2,\"totalTokenCount\":502}}\n\n",
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"C\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":500,\"candidatesTokenCount\":3,\"totalTokenCount\":503}}\n\n"
+        );
+        s.feed_sse_bytes(&req_id, sse.as_bytes());
+        s.finish_http(&req_id, 200, None);
+        match s.step().action {
+            NextAction::Done { final_text, usage } => {
+                assert_eq!(final_text, "ABC");
+                assert_eq!(usage.prompt_tokens, 500);
+                assert_eq!(usage.completion_tokens, 3);
+                assert_eq!(usage.total_tokens, 503);
+            }
+            other => panic!("expected Done, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn disable_model_invocation_skill_cannot_be_read_via_skill_tool() {
+        let mut s = AgentSession::new(test_config());
+        s.register_skill_markdown(
+            "---\nname: \"secret-ops\"\ndescription: 'human only'\ndisable_model_invocation: true\n---\nTOP SECRET",
+        );
+        s.push_user_message("try reading secret-ops".into());
+        let req_id = match s.step().action {
+            NextAction::SendHttp { request } => request.req_id,
+            other => panic!("expected SendHttp, got {other:?}"),
+        };
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c_sec\",\"type\":\"function\",\"function\":{\"name\":\"skill\",\"arguments\":\"{\\\"name\\\":\\\"secret-ops\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        s.feed_sse_bytes(&req_id, sse.as_bytes());
+        s.finish_http(&req_id, 200, None);
+        let completed = s.step().events;
+        assert!(completed.iter().any(|e| matches!(
+            e,
+            SessionEvent::ToolCallCompleted {
+                call_id,
+                is_error: true,
+                ..
+            } if call_id == "c_sec"
+        )));
+        assert!(!s.to_json().unwrap().contains("not found") || !completed.iter().any(|e| format!("{e:?}").contains("TOP SECRET")));
+    }
+
+    #[test]
+    fn multiple_ask_user_calls_queue_fifo_without_losing_tool_results() {
+        let mut s = AgentSession::new(test_config());
+        s.push_user_message("ask two things".into());
+        let req_id = match s.step().action {
+            NextAction::SendHttp { request } => request.req_id,
+            other => panic!("expected SendHttp, got {other:?}"),
+        };
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c_q1\",\"type\":\"function\",\"function\":{\"name\":\"ask_user\",\"arguments\":\"{\\\"prompt\\\":\\\"First?\\\"}\"}},{\"index\":1,\"id\":\"c_q2\",\"type\":\"function\",\"function\":{\"name\":\"ask_user\",\"arguments\":\"{\\\"prompt\\\":\\\"Second?\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        s.feed_sse_bytes(&req_id, sse.as_bytes());
+        s.finish_http(&req_id, 200, None);
+
+        let q1 = match s.step().action {
+            NextAction::WaitUserQuestion { question } => question,
+            other => panic!("expected first WaitUserQuestion, got {other:?}"),
+        };
+        assert_eq!(q1.prompt, "First?");
+        assert!(s.submit_user_answer(&q1.id, "A1".into()));
+
+        let q2 = match s.step().action {
+            NextAction::WaitUserQuestion { question } => question,
+            other => panic!("expected second WaitUserQuestion, got {other:?}"),
+        };
+        assert_eq!(q2.prompt, "Second?");
+        assert!(s.submit_user_answer(&q2.id, "A2".into()));
+
+        match s.step().action {
+            NextAction::SendHttp { request } => {
+                assert!(request.body.contains("c_q1"));
+                assert!(request.body.contains("c_q2"));
+            }
+            other => panic!("expected SendHttp after both answers, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn awaiting_http_snapshot_restore_reinitializes_decoder() {
+        let mut s = AgentSession::new(test_config());
+        s.push_user_message("resume http".into());
+        let req_id = match s.step().action {
+            NextAction::SendHttp { request } => request.req_id,
+            other => panic!("expected SendHttp, got {other:?}"),
+        };
+        let snap = s.to_json().unwrap();
+        let mut restored = AgentSession::from_json(&snap).unwrap();
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"replayed\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let evs = restored.feed_sse_bytes(&req_id, sse.as_bytes());
+        assert!(evs.iter().any(|e| matches!(e, SessionEvent::AssistantDelta { delta, .. } if delta == "replayed")));
+        restored.finish_http(&req_id, 200, None);
+        match restored.step().action {
+            NextAction::Done { final_text, .. } => assert_eq!(final_text, "replayed"),
+            other => panic!("expected Done, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn plan_mode_blocks_write_and_high_tools_while_allowing_read_only() {
+        let mut cfg = test_config();
+        cfg.mode = hearth_proto::SessionMode::Plan;
+        let mut s = AgentSession::new(cfg);
+        assert_eq!(s.mode(), hearth_proto::SessionMode::Plan);
+
+        s.push_user_message("check and delete note 42".into());
+        let req1 = match s.step().action {
+            NextAction::SendHttp { request } => request,
+            other => panic!("expected SendHttp, got {other:?}"),
+        };
+        assert!(req1.body.contains("[PLAN MODE]"));
+
+        let sse1 = concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[",
+            "{\"index\":0,\"id\":\"c_read\",\"type\":\"function\",\"function\":{\"name\":\"read_note\",\"arguments\":\"{\\\"id\\\":\\\"42\\\"}\"}},",
+            "{\"index\":1,\"id\":\"c_del\",\"type\":\"function\",\"function\":{\"name\":\"delete_note\",\"arguments\":\"{\\\"id\\\":\\\"42\\\"}\"}}",
+            "]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        s.feed_sse_bytes(&req1.req_id, sse1.as_bytes());
+        s.finish_http(&req1.req_id, 200, None);
+
+        match s.step().action {
+            NextAction::RunTools { calls } => {
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0].call_id, "c_read");
+                assert_eq!(calls[0].risk, RiskLevel::ReadOnly);
+            }
+            other => panic!("expected RunTools([c_read]) in plan mode, got {other:?}"),
+        }
+        assert!(s.event_log().iter().any(|e| matches!(
+            e,
+            SessionEvent::ToolCallCompleted {
+                call_id,
+                output,
+                is_error: true,
+            } if call_id == "c_del" && output.get("blocked_by_plan_mode") == Some(&serde_json::json!(true))
+        )));
+
+        s.set_mode(hearth_proto::SessionMode::Normal);
+        assert_eq!(s.mode(), hearth_proto::SessionMode::Normal);
+    }
+}

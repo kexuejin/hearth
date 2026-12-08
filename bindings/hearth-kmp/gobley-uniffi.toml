@@ -1,0 +1,7 @@
+# gobley-uniffi-bindgen 的配置（扁平顶层键，不要写成 [bindings.kotlin] 段）。
+# 与 luciola-kmp 保持一致，避免静默漏生成 androidMain / iosMain 源集。
+
+package_name = "uniffi.hearth_uniffi"
+cdylib_name = "hearth_uniffi"
+kotlin_multiplatform = true
+kotlin_targets = ["jvm", "android", "native"]

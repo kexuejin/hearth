@@ -1,0 +1,3 @@
+headers = hearth_uniffi.h
+package = uniffi.hearth_uniffi.cinterop
+staticLibraries = libhearth_uniffi.a

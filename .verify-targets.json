@@ -1,0 +1,82 @@
+{
+  "project": "hearth",
+  "targets": {
+    "test_core": {
+      "description": "Run zero-IO hearth-proto and hearth-core unit + conformance tests.",
+      "timeout": 300,
+      "commands": [["cargo", "test", "-p", "hearth-proto", "-p", "hearth-core"]]
+    },
+    "check_runtime": {
+      "description": "Type-check hearth-runtime.",
+      "timeout": 300,
+      "commands": [["cargo", "check", "-p", "hearth-runtime"]]
+    },
+    "test_runtime": {
+      "description": "Run hearth-runtime unit + loopback SSE driver tests and check hearth-cli.",
+      "timeout": 600,
+      "commands": [
+        ["cargo", "test", "-p", "hearth-runtime"],
+        ["cargo", "check", "-p", "hearth-cli"]
+      ]
+    },
+    "build_core_release": {
+      "description": "Pre-build hearth-proto and hearth-core in release profile.",
+      "timeout": 300,
+      "commands": [["cargo", "build", "--release", "-p", "hearth-proto", "-p", "hearth-core"]]
+    },
+    "gen_kmp_bindings": {
+      "description": "Build release hearth-uniffi cdylib and generate KMP bindings via gobley-uniffi-bindgen.",
+      "timeout": 600,
+      "commands": [["bash", "scripts/generate-kmp-bindings.sh"]]
+    },
+    "kmp_jvm_test": {
+      "description": "Run hearth-kmp JVM unit tests backed by real libhearth_uniffi.dylib via JNA.",
+      "cwd": "bindings/hearth-kmp",
+      "timeout": 600,
+      "commands": [["/Volumes/Kapp/source/tenon/gradlew", ":jvmTest", "--offline", "--console=plain"]]
+    },
+    "test_node": {
+      "description": "Build hearth-node N-API cdylib and run Node.js smoke check.",
+      "timeout": 600,
+      "commands": [
+        ["cargo", "build", "-p", "hearth-node"],
+        ["bash", "-lc", "TARGET_DIR=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*\"target_directory\":\"\\([^\"]*\\)\".*/\\1/p'); cp \"$TARGET_DIR/debug/libhearth_node.dylib\" bindings/hearth-node/hearth.darwin-arm64.node && node -e 'const h=require(\"./bindings/hearth-node\"); if(h.getErrorCodes().length<10) throw new Error(\"codes\"); const p=JSON.parse(h.listProviderPresetsJson()); if(p.length<20) throw new Error(\"presets\"); const cfg=h.sessionConfigFromPresetJson(\"claude\",\"sk-test\",null,null,\"Hi\"); const s=new h.HearthNodeSession(cfg); s.setMode(\"plan\").then(()=>s.snapshotJson()).then(j=>{ if(!j.includes(\"plan\")) throw new Error(\"plan\"); console.log(\"OK hearth-node:\", p.length, \"presets\"); });'"]
+      ]
+    },
+    "check_publish_scripts": {
+      "description": "Verify bash syntax and preflight checks for all packaging & publish scripts.",
+      "timeout": 120,
+      "commands": [
+        ["bash", "-n", "scripts/generate-kmp-bindings.sh"],
+        ["bash", "-n", "scripts/publish-maven-local.sh"],
+        ["bash", "-n", "scripts/build-xcframework.sh"],
+        ["env", "HEARTH_ALLOW_DIRTY_PUBLISH=1", "bash", "scripts/publish-maven-local.sh", "--check"]
+      ]
+    },
+    "regen_baseline": {
+      "description": "Explicitly regenerate conformance baseline fixture (HEARTH_REGEN_BASELINE=1).",
+      "timeout": 300,
+      "commands": [["env", "HEARTH_REGEN_BASELINE=1", "cargo", "test", "-p", "hearth-core", "--test", "conformance", "five_baseline_scenarios_replay_byte_exact"]]
+    },
+    "test_uniffi": {
+      "description": "Run hearth-uniffi tests (lib only, without uniffi-bindgen CLI binary).",
+      "timeout": 600,
+      "commands": [["cargo", "test", "-p", "hearth-uniffi", "--lib"]]
+    },
+    "test_workspace": {
+      "description": "Run full workspace tests.",
+      "timeout": 600,
+      "commands": [["cargo", "test", "--workspace"]]
+    },
+    "clippy": {
+      "description": "Run clippy on full workspace with warnings denied.",
+      "timeout": 600,
+      "commands": [["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]]
+    },
+    "tree_uniffi": {
+      "description": "Inspect normal dependency tree of hearth-uniffi to verify zero tokio/reqwest/rmcp.",
+      "timeout": 120,
+      "commands": [["cargo", "tree", "-p", "hearth-uniffi", "--edges", "normal"]]
+    }
+  }
+}

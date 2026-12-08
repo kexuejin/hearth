@@ -1,0 +1,20 @@
+[package]
+name = "hearth-cli"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Diagnostic CLI and interactive runner for the Hearth embedded agent engine"
+
+[[bin]]
+name = "hearth"
+path = "src/main.rs"
+
+[dependencies]
+async-trait = "0.1"
+clap = { version = "4.5", features = ["derive", "env"] }
+hearth-proto = { path = "../hearth-proto" }
+hearth-core = { path = "../hearth-core" }
+hearth-runtime = { path = "../hearth-runtime" }
+serde_json.workspace = true
+tokio = { version = "1.43", features = ["rt-multi-thread", "macros"] }

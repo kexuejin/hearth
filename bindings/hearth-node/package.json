@@ -1,0 +1,32 @@
+{
+  "name": "@hearth/core",
+  "version": "0.1.0",
+  "description": "Node.js (N-API) bindings for the Hearth embedded agent runtime",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "napi": {
+    "name": "hearth"
+  },
+  "os": [
+    "darwin",
+    "linux",
+    "win32"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "cargo build --release -p hearth-node",
+    "test": "node --test test.mjs"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "hearth.node"
+  ],
+  "license": "MIT OR Apache-2.0"
+}
