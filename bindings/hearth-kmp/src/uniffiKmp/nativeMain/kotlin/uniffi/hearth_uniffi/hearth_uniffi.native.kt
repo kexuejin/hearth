@@ -1251,6 +1251,24 @@ internal typealias UniffiForeignFutureCompleteVoid = hearth_uniffi.cinterop.Unif
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 internal object UniffiLib {
     init {
     }
@@ -1287,6 +1305,15 @@ internal object UniffiLib {
         `snapshotJson`,
         uniffiCallStatus,
     )
+    fun uniffi_hearth_uniffi_fn_method_hearthsession_add_permission_rule_json(
+        `ptr`: Pointer?,
+        `ruleJson`: RustBufferByValue,
+        uniffiCallStatus: UniffiRustCallStatus,
+    ): Unit = hearth_uniffi.cinterop.uniffi_hearth_uniffi_fn_method_hearthsession_add_permission_rule_json(
+        `ptr`,
+        `ruleJson`,
+        uniffiCallStatus,
+    )
     fun uniffi_hearth_uniffi_fn_method_hearthsession_apply_compaction(
         `ptr`: Pointer?,
         `summary`: RustBufferByValue,
@@ -1314,6 +1341,22 @@ internal object UniffiLib {
         uniffiCallStatus: UniffiRustCallStatus,
     ): Unit = hearth_uniffi.cinterop.uniffi_hearth_uniffi_fn_method_hearthsession_cancel(
         `ptr`,
+        uniffiCallStatus,
+    )
+    fun uniffi_hearth_uniffi_fn_method_hearthsession_checkpoints_json(
+        `ptr`: Pointer?,
+        uniffiCallStatus: UniffiRustCallStatus,
+    ): RustBufferByValue = hearth_uniffi.cinterop.uniffi_hearth_uniffi_fn_method_hearthsession_checkpoints_json(
+        `ptr`,
+        uniffiCallStatus,
+    )
+    fun uniffi_hearth_uniffi_fn_method_hearthsession_create_checkpoint(
+        `ptr`: Pointer?,
+        `label`: RustBufferByValue,
+        uniffiCallStatus: UniffiRustCallStatus,
+    ): RustBufferByValue = hearth_uniffi.cinterop.uniffi_hearth_uniffi_fn_method_hearthsession_create_checkpoint(
+        `ptr`,
+        `label`,
         uniffiCallStatus,
     )
     fun uniffi_hearth_uniffi_fn_method_hearthsession_feed_sse_bytes(
@@ -1349,6 +1392,22 @@ internal object UniffiLib {
         `message`,
         uniffiCallStatus,
     )
+    fun uniffi_hearth_uniffi_fn_method_hearthsession_fork_from_checkpoint(
+        `ptr`: Pointer?,
+        `checkpointId`: RustBufferByValue,
+        uniffiCallStatus: UniffiRustCallStatus,
+    ): Pointer? = hearth_uniffi.cinterop.uniffi_hearth_uniffi_fn_method_hearthsession_fork_from_checkpoint(
+        `ptr`,
+        `checkpointId`,
+        uniffiCallStatus,
+    )
+    fun uniffi_hearth_uniffi_fn_method_hearthsession_metrics_json(
+        `ptr`: Pointer?,
+        uniffiCallStatus: UniffiRustCallStatus,
+    ): RustBufferByValue = hearth_uniffi.cinterop.uniffi_hearth_uniffi_fn_method_hearthsession_metrics_json(
+        `ptr`,
+        uniffiCallStatus,
+    )
     fun uniffi_hearth_uniffi_fn_method_hearthsession_pop_followup(
         `ptr`: Pointer?,
         uniffiCallStatus: UniffiRustCallStatus,
@@ -1381,6 +1440,24 @@ internal object UniffiLib {
     ): RustBufferByValue = hearth_uniffi.cinterop.uniffi_hearth_uniffi_fn_method_hearthsession_register_skill_markdown(
         `ptr`,
         `markdown`,
+        uniffiCallStatus,
+    )
+    fun uniffi_hearth_uniffi_fn_method_hearthsession_remove_tool(
+        `ptr`: Pointer?,
+        `name`: RustBufferByValue,
+        uniffiCallStatus: UniffiRustCallStatus,
+    ): Byte = hearth_uniffi.cinterop.uniffi_hearth_uniffi_fn_method_hearthsession_remove_tool(
+        `ptr`,
+        `name`,
+        uniffiCallStatus,
+    )
+    fun uniffi_hearth_uniffi_fn_method_hearthsession_rewind_to_checkpoint(
+        `ptr`: Pointer?,
+        `checkpointId`: RustBufferByValue,
+        uniffiCallStatus: UniffiRustCallStatus,
+    ): Unit = hearth_uniffi.cinterop.uniffi_hearth_uniffi_fn_method_hearthsession_rewind_to_checkpoint(
+        `ptr`,
+        `checkpointId`,
         uniffiCallStatus,
     )
     fun uniffi_hearth_uniffi_fn_method_hearthsession_set_mode(
@@ -1428,6 +1505,21 @@ internal object UniffiLib {
         `reason`,
         uniffiCallStatus,
     )
+    fun uniffi_hearth_uniffi_fn_method_hearthsession_submit_approval_with_remember(
+        `ptr`: Pointer?,
+        `callId`: RustBufferByValue,
+        `approved`: Byte,
+        `rememberForSession`: Byte,
+        `reason`: RustBufferByValue,
+        uniffiCallStatus: UniffiRustCallStatus,
+    ): Unit = hearth_uniffi.cinterop.uniffi_hearth_uniffi_fn_method_hearthsession_submit_approval_with_remember(
+        `ptr`,
+        `callId`,
+        `approved`,
+        `rememberForSession`,
+        `reason`,
+        uniffiCallStatus,
+    )
     fun uniffi_hearth_uniffi_fn_method_hearthsession_submit_tool_result(
         `ptr`: Pointer?,
         `callId`: RustBufferByValue,
@@ -1450,6 +1542,15 @@ internal object UniffiLib {
         `ptr`,
         `questionId`,
         `answer`,
+        uniffiCallStatus,
+    )
+    fun uniffi_hearth_uniffi_fn_method_hearthsession_upsert_tool_json(
+        `ptr`: Pointer?,
+        `specJson`: RustBufferByValue,
+        uniffiCallStatus: UniffiRustCallStatus,
+    ): Unit = hearth_uniffi.cinterop.uniffi_hearth_uniffi_fn_method_hearthsession_upsert_tool_json(
+        `ptr`,
+        `specJson`,
         uniffiCallStatus,
     )
     fun uniffi_hearth_uniffi_fn_func_error_codes(
@@ -1854,6 +1955,9 @@ internal object UniffiLib {
     fun uniffi_hearth_uniffi_checksum_func_session_config_from_preset_json(
     ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_func_session_config_from_preset_json(
     )
+    fun uniffi_hearth_uniffi_checksum_method_hearthsession_add_permission_rule_json(
+    ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_add_permission_rule_json(
+    )
     fun uniffi_hearth_uniffi_checksum_method_hearthsession_apply_compaction(
     ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_apply_compaction(
     )
@@ -1863,6 +1967,12 @@ internal object UniffiLib {
     fun uniffi_hearth_uniffi_checksum_method_hearthsession_cancel(
     ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_cancel(
     )
+    fun uniffi_hearth_uniffi_checksum_method_hearthsession_checkpoints_json(
+    ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_checkpoints_json(
+    )
+    fun uniffi_hearth_uniffi_checksum_method_hearthsession_create_checkpoint(
+    ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_create_checkpoint(
+    )
     fun uniffi_hearth_uniffi_checksum_method_hearthsession_feed_sse_bytes(
     ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_feed_sse_bytes(
     )
@@ -1871,6 +1981,12 @@ internal object UniffiLib {
     )
     fun uniffi_hearth_uniffi_checksum_method_hearthsession_followup(
     ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_followup(
+    )
+    fun uniffi_hearth_uniffi_checksum_method_hearthsession_fork_from_checkpoint(
+    ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_fork_from_checkpoint(
+    )
+    fun uniffi_hearth_uniffi_checksum_method_hearthsession_metrics_json(
+    ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_metrics_json(
     )
     fun uniffi_hearth_uniffi_checksum_method_hearthsession_pop_followup(
     ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_pop_followup(
@@ -1883,6 +1999,12 @@ internal object UniffiLib {
     )
     fun uniffi_hearth_uniffi_checksum_method_hearthsession_register_skill_markdown(
     ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_register_skill_markdown(
+    )
+    fun uniffi_hearth_uniffi_checksum_method_hearthsession_remove_tool(
+    ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_remove_tool(
+    )
+    fun uniffi_hearth_uniffi_checksum_method_hearthsession_rewind_to_checkpoint(
+    ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_rewind_to_checkpoint(
     )
     fun uniffi_hearth_uniffi_checksum_method_hearthsession_set_mode(
     ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_set_mode(
@@ -1899,11 +2021,17 @@ internal object UniffiLib {
     fun uniffi_hearth_uniffi_checksum_method_hearthsession_submit_approval(
     ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_submit_approval(
     )
+    fun uniffi_hearth_uniffi_checksum_method_hearthsession_submit_approval_with_remember(
+    ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_submit_approval_with_remember(
+    )
     fun uniffi_hearth_uniffi_checksum_method_hearthsession_submit_tool_result(
     ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_submit_tool_result(
     )
     fun uniffi_hearth_uniffi_checksum_method_hearthsession_submit_user_answer(
     ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_submit_user_answer(
+    )
+    fun uniffi_hearth_uniffi_checksum_method_hearthsession_upsert_tool_json(
+    ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_upsert_tool_json(
     )
     fun uniffi_hearth_uniffi_checksum_constructor_hearthsession_from_config_json(
     ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_constructor_hearthsession_from_config_json(
@@ -2199,6 +2327,22 @@ public actual open class HearthSession: Disposable, HearthSessionInterface {
 
     
     /**
+     * Add a session-scoped JSON-encoded `PermissionRule`.
+     */
+    @Throws(HearthFfiException::class)
+    public actual override fun `addPermissionRuleJson`(`ruleJson`: kotlin.String) {
+        callWithPointer {
+            uniffiRustCallWithError(HearthFfiExceptionErrorHandler) { uniffiRustCallStatus ->
+                UniffiLib.uniffi_hearth_uniffi_fn_method_hearthsession_add_permission_rule_json(
+                    it,
+                    FfiConverterString.lower(`ruleJson`),
+                    uniffiRustCallStatus,
+                )
+            }
+        }
+    }
+
+    /**
      * Apply a host-generated context summary, replacing older turns while keeping recent turns.
      */
     @Throws(HearthFfiException::class)
@@ -2245,6 +2389,37 @@ public actual open class HearthSession: Disposable, HearthSessionInterface {
                 )
             }
         }
+    }
+
+    /**
+     * Return a JSON-encoded list of `CheckpointSummary` records for this session.
+     */
+    @Throws(HearthFfiException::class)
+    public actual override fun `checkpointsJson`(): kotlin.String {
+        return FfiConverterString.lift(callWithPointer {
+            uniffiRustCallWithError(HearthFfiExceptionErrorHandler) { uniffiRustCallStatus ->
+                UniffiLib.uniffi_hearth_uniffi_fn_method_hearthsession_checkpoints_json(
+                    it,
+                    uniffiRustCallStatus,
+                )
+            }
+        })
+    }
+
+    /**
+     * Capture an immutable conversation checkpoint and return its ID (e.g. `"cp_1"`).
+     */
+    @Throws(HearthFfiException::class)
+    public actual override fun `createCheckpoint`(`label`: kotlin.String?): kotlin.String {
+        return FfiConverterString.lift(callWithPointer {
+            uniffiRustCallWithError(HearthFfiExceptionErrorHandler) { uniffiRustCallStatus ->
+                UniffiLib.uniffi_hearth_uniffi_fn_method_hearthsession_create_checkpoint(
+                    it,
+                    FfiConverterOptionalString.lower(`label`),
+                    uniffiRustCallStatus,
+                )
+            }
+        })
     }
 
     /**
@@ -2296,6 +2471,37 @@ public actual open class HearthSession: Disposable, HearthSessionInterface {
                 )
             }
         }
+    }
+
+    /**
+     * Fork an independent `HearthSession` starting from `checkpoint_id`.
+     */
+    @Throws(HearthFfiException::class)
+    public actual override fun `forkFromCheckpoint`(`checkpointId`: kotlin.String): HearthSession {
+        return FfiConverterTypeHearthSession.lift(callWithPointer {
+            uniffiRustCallWithError(HearthFfiExceptionErrorHandler) { uniffiRustCallStatus ->
+                UniffiLib.uniffi_hearth_uniffi_fn_method_hearthsession_fork_from_checkpoint(
+                    it,
+                    FfiConverterString.lower(`checkpointId`),
+                    uniffiRustCallStatus,
+                )
+            }!!
+        })
+    }
+
+    /**
+     * Return a JSON-encoded `SessionMetrics` observability snapshot.
+     */
+    @Throws(HearthFfiException::class)
+    public actual override fun `metricsJson`(): kotlin.String {
+        return FfiConverterString.lift(callWithPointer {
+            uniffiRustCallWithError(HearthFfiExceptionErrorHandler) { uniffiRustCallStatus ->
+                UniffiLib.uniffi_hearth_uniffi_fn_method_hearthsession_metrics_json(
+                    it,
+                    uniffiRustCallStatus,
+                )
+            }
+        })
     }
 
     /**
@@ -2359,6 +2565,38 @@ public actual open class HearthSession: Disposable, HearthSessionInterface {
                 )
             }
         })
+    }
+
+    /**
+     * Hot-remove a registered tool by name; returns `true` if removed.
+     */
+    @Throws(HearthFfiException::class)
+    public actual override fun `removeTool`(`name`: kotlin.String): kotlin.Boolean {
+        return FfiConverterBoolean.lift(callWithPointer {
+            uniffiRustCallWithError(HearthFfiExceptionErrorHandler) { uniffiRustCallStatus ->
+                UniffiLib.uniffi_hearth_uniffi_fn_method_hearthsession_remove_tool(
+                    it,
+                    FfiConverterString.lower(`name`),
+                    uniffiRustCallStatus,
+                )
+            }
+        })
+    }
+
+    /**
+     * Rewind the session back to `checkpoint_id` and return to `Idle`.
+     */
+    @Throws(HearthFfiException::class)
+    public actual override fun `rewindToCheckpoint`(`checkpointId`: kotlin.String) {
+        callWithPointer {
+            uniffiRustCallWithError(HearthFfiExceptionErrorHandler) { uniffiRustCallStatus ->
+                UniffiLib.uniffi_hearth_uniffi_fn_method_hearthsession_rewind_to_checkpoint(
+                    it,
+                    FfiConverterString.lower(`checkpointId`),
+                    uniffiRustCallStatus,
+                )
+            }
+        }
     }
 
     /**
@@ -2442,6 +2680,25 @@ public actual open class HearthSession: Disposable, HearthSessionInterface {
     }
 
     /**
+     * Resolve a pending approval request, optionally remembering an approval for the session.
+     */
+    @Throws(HearthFfiException::class)
+    public actual override fun `submitApprovalWithRemember`(`callId`: kotlin.String, `approved`: kotlin.Boolean, `rememberForSession`: kotlin.Boolean, `reason`: kotlin.String?) {
+        callWithPointer {
+            uniffiRustCallWithError(HearthFfiExceptionErrorHandler) { uniffiRustCallStatus ->
+                UniffiLib.uniffi_hearth_uniffi_fn_method_hearthsession_submit_approval_with_remember(
+                    it,
+                    FfiConverterString.lower(`callId`),
+                    FfiConverterBoolean.lower(`approved`),
+                    FfiConverterBoolean.lower(`rememberForSession`),
+                    FfiConverterOptionalString.lower(`reason`),
+                    uniffiRustCallStatus,
+                )
+            }
+        }
+    }
+
+    /**
      * Feed a completed tool execution result back into the session.
      */
     @Throws(HearthFfiException::class)
@@ -2474,6 +2731,22 @@ public actual open class HearthSession: Disposable, HearthSessionInterface {
                 )
             }
         })
+    }
+
+    /**
+     * Hot-add or update a single JSON-encoded `ToolSpec` on a live session.
+     */
+    @Throws(HearthFfiException::class)
+    public actual override fun `upsertToolJson`(`specJson`: kotlin.String) {
+        callWithPointer {
+            uniffiRustCallWithError(HearthFfiExceptionErrorHandler) { uniffiRustCallStatus ->
+                UniffiLib.uniffi_hearth_uniffi_fn_method_hearthsession_upsert_tool_json(
+                    it,
+                    FfiConverterString.lower(`specJson`),
+                    uniffiRustCallStatus,
+                )
+            }
+        }
     }
 
 

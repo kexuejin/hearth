@@ -5,8 +5,9 @@ pub mod error;
 pub mod events;
 
 pub use action::{
-    ApprovalRequest, HttpRequestSpec, NextAction, ReasoningEffort, ResponseFormat, RiskLevel,
-    SessionMode, StepOutput, TokenUsage, ToolCallRequest, ToolSpec, UserQuestionRequest,
+    ApprovalRequest, HttpRequestSpec, NextAction, PermissionEffect, PermissionRule,
+    ReasoningEffort, ResponseFormat, RiskLevel, SessionMode, StepOutput, TokenUsage,
+    ToolCallRequest, ToolSpec, UserQuestionRequest,
 };
 pub use error::{ErrorCode, ErrorInfo, HearthError};
 pub use events::{

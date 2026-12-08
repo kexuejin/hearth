@@ -74,6 +74,51 @@ sealed class ResponseFormat {
 }
 
 @Serializable
+enum class PermissionEffect {
+    @SerialName("allow") ALLOW,
+    @SerialName("ask") ASK,
+    @SerialName("deny") DENY,
+}
+
+@Serializable
+data class PermissionRule(
+    val tool: String,
+    @SerialName("arg_key") val argKey: String? = null,
+    @SerialName("arg_prefix") val argPrefix: String? = null,
+    val effect: PermissionEffect,
+    val reason: String? = null,
+)
+
+@Serializable
+data class FallbackProfile(
+    val provider: String = "open_ai_compatible",
+    @SerialName("base_url") val baseUrl: String,
+    @SerialName("api_key") val apiKey: String,
+    val model: String,
+    @SerialName("extra_headers") val extraHeaders: List<List<String>> = emptyList(),
+)
+
+@Serializable
+data class CheckpointSummary(
+    val id: String,
+    val label: String? = null,
+    @SerialName("turn_id") val turnId: Long,
+    @SerialName("message_count") val messageCount: Int,
+)
+
+@Serializable
+data class SessionMetrics(
+    @SerialName("active_model") val activeModel: String,
+    @SerialName("turns_completed") val turnsCompleted: Long,
+    @SerialName("tool_calls_total") val toolCallsTotal: Long,
+    @SerialName("tool_errors_total") val toolErrorsTotal: Long,
+    @SerialName("compactions_total") val compactionsTotal: Long,
+    @SerialName("fallbacks_total") val fallbacksTotal: Long,
+    val usage: TokenUsage,
+    @SerialName("estimated_cost_usd") val estimatedCostUsd: Double,
+)
+
+@Serializable
 data class SessionConfig(
     val provider: String = "open_ai_compatible",
     @SerialName("base_url") val baseUrl: String,
@@ -95,6 +140,9 @@ data class SessionConfig(
     @SerialName("reasoning_effort") val reasoningEffort: ReasoningEffort? = null,
     @SerialName("thinking_budget_tokens") val thinkingBudgetTokens: Int? = null,
     @SerialName("response_format") val responseFormat: ResponseFormat? = null,
+    @SerialName("fallback_profiles") val fallbackProfiles: List<FallbackProfile> = emptyList(),
+    @SerialName("permission_rules") val permissionRules: List<PermissionRule> = emptyList(),
+    @SerialName("max_cost_usd") val maxCostUsd: Double? = null,
     @SerialName("extra_headers") val extraHeaders: List<List<String>> = emptyList(),
     val tools: List<ToolSpec> = emptyList(),
 )

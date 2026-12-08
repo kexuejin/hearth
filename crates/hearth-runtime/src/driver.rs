@@ -10,8 +10,21 @@ use hearth_proto::{
     TokenUsage, UserPart, UserQuestionRequest,
 };
 use reqwest::Method;
-use std::time::Duration;
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
+
+/// Structured wall-clock latency, retry, and cost telemetry emitted at the end of a turn.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TurnTelemetry {
+    pub http_requests: u32,
+    pub http_retries: u32,
+    pub total_http_ms: u64,
+    pub total_tool_ms: u64,
+    pub per_tool_ms: BTreeMap<String, u64>,
+    pub usage: TokenUsage,
+    pub estimated_cost_usd: f64,
+}
 
 /// Lightweight cooperative cancellation token (zero extra crate dependencies).
 #[derive(Clone, Debug)]
@@ -92,6 +105,9 @@ impl Default for RuntimeConfig {
 pub trait HostCallbacks: Send + Sync {
     /// Observe every incremental `SessionEvent` (streaming deltas, tool lifecycle, state changes).
     fn on_event(&self, _event: &SessionEvent) {}
+
+    /// Observe structured latency, retry, and cost telemetry when a turn completes or fails.
+    fn on_telemetry(&self, _telemetry: &TurnTelemetry) {}
 
     /// Prompt the user to approve or deny a write/high-risk tool call.
     async fn on_approval(&self, _req: &ApprovalRequest) -> (bool, Option<String>) {
@@ -193,6 +209,7 @@ impl RuntimeDriver {
         callbacks: &dyn HostCallbacks,
         cancel: CancelToken,
     ) -> Result<(String, TokenUsage), ErrorInfo> {
+        let mut telemetry = TurnTelemetry::default();
         loop {
             if cancel.is_cancelled() {
                 session.cancel();
@@ -200,6 +217,8 @@ impl RuntimeDriver {
                 for ev in &step.events {
                     callbacks.on_event(ev);
                 }
+                telemetry.estimated_cost_usd = session.estimated_cost_usd();
+                callbacks.on_telemetry(&telemetry);
                 return Err(ErrorInfo::new(ErrorCode::Cancelled, "session cancelled by host"));
             }
 
@@ -214,10 +233,18 @@ impl RuntimeDriver {
 
             match step.action {
                 NextAction::Idle => {
+                    telemetry.estimated_cost_usd = session.estimated_cost_usd();
+                    callbacks.on_telemetry(&telemetry);
                     return Ok((String::new(), TokenUsage::default()));
                 }
                 NextAction::SendHttp { request } => {
-                    self.execute_http(session, request, callbacks, &cancel).await;
+                    let started = Instant::now();
+                    telemetry.http_requests += 1;
+                    let retries = self
+                        .execute_http(session, request, callbacks, &cancel)
+                        .await;
+                    telemetry.http_retries += retries;
+                    telemetry.total_http_ms += started.elapsed().as_millis() as u64;
                 }
                 NextAction::RunTools { calls } => {
                     let run_parallel = self.config.parallel_read_only_tools
@@ -226,7 +253,12 @@ impl RuntimeDriver {
                             .iter()
                             .all(|c| c.risk == hearth_proto::RiskLevel::ReadOnly);
                     if run_parallel {
-                        let futs = calls.iter().map(|call| tools.execute(call));
+                        let batch_start = Instant::now();
+                        let futs = calls.iter().map(|call| async move {
+                            let t0 = Instant::now();
+                            let out = tools.execute(call).await;
+                            (out, t0.elapsed().as_millis() as u64)
+                        });
                         let results = tokio::select! {
                             biased;
                             _ = cancel.cancelled() => {
@@ -235,7 +267,12 @@ impl RuntimeDriver {
                             }
                             res = futures_util::future::join_all(futs) => res,
                         };
-                        for (call, (output_json, is_error)) in calls.into_iter().zip(results) {
+                        telemetry.total_tool_ms += batch_start.elapsed().as_millis() as u64;
+                        for (call, ((output_json, is_error), elapsed_ms)) in
+                            calls.into_iter().zip(results)
+                        {
+                            *telemetry.per_tool_ms.entry(call.name.clone()).or_insert(0) +=
+                                elapsed_ms;
                             for steer in callbacks.drain_steers() {
                                 session.steer(steer);
                             }
@@ -250,6 +287,7 @@ impl RuntimeDriver {
                                 session.cancel();
                                 break;
                             }
+                            let t0 = Instant::now();
                             let (output_json, is_error) = tokio::select! {
                                 biased;
                                 _ = cancel.cancelled() => {
@@ -258,6 +296,10 @@ impl RuntimeDriver {
                                 }
                                 res = tools.execute(&call) => res,
                             };
+                            let elapsed_ms = t0.elapsed().as_millis() as u64;
+                            telemetry.total_tool_ms += elapsed_ms;
+                            *telemetry.per_tool_ms.entry(call.name.clone()).or_insert(0) +=
+                                elapsed_ms;
                             for steer in callbacks.drain_steers() {
                                 session.steer(steer);
                             }
@@ -319,9 +361,14 @@ impl RuntimeDriver {
                     }
                 }
                 NextAction::Done { final_text, usage } => {
+                    telemetry.usage = usage;
+                    telemetry.estimated_cost_usd = session.estimated_cost_usd();
+                    callbacks.on_telemetry(&telemetry);
                     return Ok((final_text, usage));
                 }
                 NextAction::Failed { error } => {
+                    telemetry.estimated_cost_usd = session.estimated_cost_usd();
+                    callbacks.on_telemetry(&telemetry);
                     return Err(error);
                 }
             }
@@ -361,13 +408,14 @@ impl RuntimeDriver {
         spec: HttpRequestSpec,
         callbacks: &dyn HostCallbacks,
         cancel: &CancelToken,
-    ) {
+    ) -> u32 {
         let method = Method::from_bytes(spec.method.as_bytes()).unwrap_or(Method::POST);
+        let mut retries = 0u32;
 
         for attempt in 0..=self.config.max_retries {
             if cancel.is_cancelled() {
                 session.cancel();
-                return;
+                return retries;
             }
 
             let mut req = self.http.request(method.clone(), &spec.url).body(spec.body.clone());
@@ -379,7 +427,7 @@ impl RuntimeDriver {
                 biased;
                 _ = cancel.cancelled() => {
                     session.cancel();
-                    return;
+                    return retries;
                 }
                 res = tokio::time::timeout(self.config.request_timeout, req.send()) => res,
             };
@@ -388,20 +436,22 @@ impl RuntimeDriver {
                 Ok(Ok(r)) => r,
                 Ok(Err(e)) => {
                     if attempt < self.config.max_retries && (e.is_timeout() || e.is_connect()) {
+                        retries += 1;
                         if !self.sleep_backoff(attempt, None, cancel).await {
                             session.cancel();
-                            return;
+                            return retries;
                         }
                         continue;
                     }
                     session.finish_http(&spec.req_id, 0, Some(e.to_string()));
-                    return;
+                    return retries;
                 }
                 Err(_) => {
                     if attempt < self.config.max_retries {
+                        retries += 1;
                         if !self.sleep_backoff(attempt, None, cancel).await {
                             session.cancel();
-                            return;
+                            return retries;
                         }
                         continue;
                     }
@@ -413,7 +463,7 @@ impl RuntimeDriver {
                             self.config.request_timeout
                         )),
                     );
-                    return;
+                    return retries;
                 }
             };
 
@@ -424,16 +474,17 @@ impl RuntimeDriver {
                     biased;
                     _ = cancel.cancelled() => {
                         session.cancel();
-                        return;
+                        return retries;
                     }
                     res = tokio::time::timeout(self.config.request_timeout, resp.text()) => {
                         res.ok().and_then(|r| r.ok()).unwrap_or_default()
                     }
                 };
                 if is_retryable_status(status) && attempt < self.config.max_retries {
+                    retries += 1;
                     if !self.sleep_backoff(attempt, retry_after, cancel).await {
                         session.cancel();
-                        return;
+                        return retries;
                     }
                     continue;
                 }
@@ -443,7 +494,7 @@ impl RuntimeDriver {
                     Some(format!("HTTP {status}: {body}"))
                 };
                 session.finish_http(&spec.req_id, status, detail);
-                return;
+                return retries;
             }
 
             let mut stream = resp.bytes_stream();
@@ -452,7 +503,7 @@ impl RuntimeDriver {
                     biased;
                     _ = cancel.cancelled() => {
                         session.cancel();
-                        return;
+                        return retries;
                     }
                     chunk = tokio::time::timeout(self.config.stream_idle_timeout, stream.next()) => chunk,
                 };
@@ -464,16 +515,16 @@ impl RuntimeDriver {
                             callbacks.on_event(ev);
                         }
                         if session.phase() == SessionPhase::Failed {
-                            return;
+                            return retries;
                         }
                     }
                     Ok(Some(Err(e))) => {
                         session.finish_http(&spec.req_id, status, Some(e.to_string()));
-                        return;
+                        return retries;
                     }
                     Ok(None) => {
                         session.finish_http(&spec.req_id, status, None);
-                        return;
+                        return retries;
                     }
                     Err(_) => {
                         session.finish_http(
@@ -484,11 +535,12 @@ impl RuntimeDriver {
                                 self.config.stream_idle_timeout
                             )),
                         );
-                        return;
+                        return retries;
                     }
                 }
             }
         }
+        retries
     }
 
     /// Sleep for exponential backoff (or `Retry-After`), returning `false` if cancelled mid-sleep.
@@ -602,6 +654,9 @@ mod tests {
             reasoning_effort: None,
             thinking_budget_tokens: None,
             response_format: None,
+            fallback_profiles: Vec::new(),
+            permission_rules: Vec::new(),
+            max_cost_usd: None,
             extra_headers: Vec::new(),
             tools,
         }

@@ -599,6 +599,85 @@ impl HearthNodeSession {
         }
     }
 
+    /// Connect to a remote Streamable HTTP/SSE MCP server and register its tools into this session.
+    #[napi]
+    pub async fn attach_mcp_http(
+        &self,
+        server_name: String,
+        endpoint_url: String,
+        headers_json: Option<String>,
+        default_risk: Option<String>,
+    ) -> Result<u32> {
+        let risk = parse_risk_level(default_risk)?;
+        let headers: Vec<(String, String)> = match headers_json {
+            Some(raw) if !raw.trim().is_empty() => serde_json::from_str(&raw)
+                .map_err(|e| Error::new(Status::InvalidArg, format!("invalid headersJson: {e}")))?,
+            _ => Vec::new(),
+        };
+        let client = Arc::new(
+            hearth_runtime::McpHttpClient::connect(server_name, endpoint_url, headers)
+                .await
+                .map_err(Error::from_reason)?,
+        );
+        let mut router = self.router.lock().await;
+        let count = router
+            .register_mcp_http_client(client, risk)
+            .await
+            .map_err(Error::from_reason)?;
+        let specs = router.tool_specs();
+        self.session.lock().await.set_tools(specs);
+        Ok(count as u32)
+    }
+
+    /// Hot-remove all tools belonging to a specific MCP server name.
+    #[napi]
+    pub async fn unregister_mcp_server(&self, server_name: String) -> u32 {
+        let mut router = self.router.lock().await;
+        let removed = router.unregister_mcp_server(&server_name);
+        let specs = router.tool_specs();
+        self.session.lock().await.set_tools(specs);
+        removed as u32
+    }
+
+    /// Add a session-scoped JSON-encoded `PermissionRule`.
+    #[napi]
+    pub async fn add_permission_rule_json(&self, rule_json: String) -> Result<()> {
+        let rule: hearth_proto::PermissionRule = serde_json::from_str(&rule_json)
+            .map_err(|e| Error::new(Status::InvalidArg, format!("invalid PermissionRule: {e}")))?;
+        self.session.lock().await.add_permission_rule(rule);
+        Ok(())
+    }
+
+    /// Create a conversation checkpoint and return its ID.
+    #[napi]
+    pub async fn create_checkpoint(&self, label: Option<String>) -> String {
+        self.session.lock().await.create_checkpoint(label)
+    }
+
+    /// Return a JSON-encoded list of `CheckpointSummary` entries.
+    #[napi]
+    pub async fn checkpoints_json(&self) -> Result<String> {
+        let cps = self.session.lock().await.checkpoints();
+        serde_json::to_string(&cps).map_err(|e| Error::from_reason(e.to_string()))
+    }
+
+    /// Rewind the session history back to `checkpoint_id`.
+    #[napi]
+    pub async fn rewind_to_checkpoint(&self, checkpoint_id: String) -> Result<()> {
+        self.session
+            .lock()
+            .await
+            .rewind_to_checkpoint(&checkpoint_id)
+            .map_err(|e| Error::from_reason(e.to_string()))
+    }
+
+    /// Return a JSON-encoded `SessionMetrics` snapshot.
+    #[napi]
+    pub async fn metrics_json(&self) -> Result<String> {
+        let metrics = self.session.lock().await.metrics();
+        serde_json::to_string(&metrics).map_err(|e| Error::from_reason(e.to_string()))
+    }
+
     /// Serialize the full session state to JSON.
     #[napi]
     pub async fn snapshot_json(&self) -> Result<String> {

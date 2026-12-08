@@ -1,8 +1,10 @@
 //! Sans-IO `AgentSession`: deterministic state machine with Inbox (`Steer`/`Followup`/`ask_user`),
 //! Level-1/Level-2 Skill progressive disclosure, approval gate, and snapshot persistence.
 
+use crate::hooks::{PreToolHookDecision, SessionHook};
 use crate::inbox::Inbox;
-use crate::policy::{evaluate_tool_call, ApprovalDecision};
+use crate::policy::{evaluate_tool_call_with_rules, ApprovalDecision};
+use crate::pricing::{estimate_cost_usd, SessionMetrics};
 use crate::skill::{SkillRegistry, SKILL_TOOL_NAME};
 use crate::sse::{
     build_anthropic_messages_request_with_options, build_gemini_generate_content_request_with_options,
@@ -11,15 +13,61 @@ use crate::sse::{
 };
 use hearth_proto::{
     estimate_tokens, ApprovalRequest, ContentBlock, ErrorCode, ErrorInfo, FinishReason,
-    HearthError, HttpRequestSpec, InboxKind, NextAction, ReasoningEffort, ResponseFormat,
-    RiskLevel, SessionEvent, SessionMode, SessionPhase, StepOutput, TokenUsage, ToolCallRequest,
-    ToolSpec, UserPart,
+    HearthError, HttpRequestSpec, InboxKind, NextAction, PermissionEffect, PermissionRule,
+    ReasoningEffort, ResponseFormat, RiskLevel, SessionEvent, SessionMode, SessionPhase,
+    StepOutput, TokenUsage, ToolCallRequest, ToolSpec, UserPart,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 /// Built-in interactive user question tool name.
 pub const ASK_USER_TOOL_NAME: &str = "ask_user";
+
+/// Secondary provider/model profile used for automatic failover on 429/5xx/transport errors.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FallbackProfile {
+    #[serde(default)]
+    pub provider: ProviderKind,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_headers: Vec<(String, String)>,
+}
+
+/// Lightweight public metadata for a saved session checkpoint.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CheckpointSummary {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub turn_id: u64,
+    pub message_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct SessionCheckpoint {
+    id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    turn_id: u64,
+    message_count: usize,
+    usage: TokenUsage,
+    estimated_cost_usd: f64,
+    messages: Vec<WireMessage>,
+}
+
+#[derive(Default)]
+struct HookList(Vec<Arc<dyn SessionHook>>);
+
+impl std::fmt::Debug for HookList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HookList")
+            .field("len", &self.0.len())
+            .finish()
+    }
+}
 
 /// Static configuration for an `AgentSession`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -72,6 +120,15 @@ pub struct SessionConfig {
     /// Optional structured output constraint (`text` / `json_object` / `json_schema`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_format: Option<ResponseFormat>,
+    /// Optional ordered list of fallback provider/model profiles tried on 429/5xx/transport failure.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_profiles: Vec<FallbackProfile>,
+    /// Optional declarative tool permission rules evaluated before default `RiskLevel` checks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permission_rules: Vec<PermissionRule>,
+    /// Optional hard USD cost cap for the session (checked using the built-in model pricing table).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd: Option<f64>,
     /// Optional extra HTTP headers attached to every provider request (e.g. `x-opencode-session`, `HTTP-Referer`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_headers: Vec<(String, String)>,
@@ -144,6 +201,24 @@ pub struct AgentSession {
     last_prompt_tokens: u64,
     #[serde(default)]
     compactions_in_turn: u32,
+    #[serde(default)]
+    active_fallback_index: Option<usize>,
+    #[serde(default)]
+    estimated_cost_usd: f64,
+    #[serde(default)]
+    tool_calls_total: u64,
+    #[serde(default)]
+    tool_errors_total: u64,
+    #[serde(default)]
+    compactions_total: u64,
+    #[serde(default)]
+    fallbacks_total: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    session_permission_rules: Vec<PermissionRule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    checkpoints: Vec<SessionCheckpoint>,
+    #[serde(default)]
+    next_checkpoint_seq: u64,
     messages: Vec<WireMessage>,
     event_log: Vec<SessionEvent>,
     pending_events: Vec<SessionEvent>,
@@ -152,6 +227,8 @@ pub struct AgentSession {
     in_flight_tools: Vec<ToolCallRequest>,
     inbox: Inbox,
     skills: SkillRegistry,
+    #[serde(skip)]
+    hooks: HookList,
     #[serde(skip)]
     active_decoder: Option<SseDecoder>,
     #[serde(skip)]
@@ -170,6 +247,15 @@ impl AgentSession {
             usage: TokenUsage::default(),
             last_prompt_tokens: 0,
             compactions_in_turn: 0,
+            active_fallback_index: None,
+            estimated_cost_usd: 0.0,
+            tool_calls_total: 0,
+            tool_errors_total: 0,
+            compactions_total: 0,
+            fallbacks_total: 0,
+            session_permission_rules: Vec::new(),
+            checkpoints: Vec::new(),
+            next_checkpoint_seq: 0,
             messages: Vec::new(),
             event_log: Vec::new(),
             pending_events: Vec::new(),
@@ -178,6 +264,7 @@ impl AgentSession {
             in_flight_tools: Vec::new(),
             inbox: Inbox::new(),
             skills: SkillRegistry::new(),
+            hooks: HookList::default(),
             active_decoder: None,
             active_turn_usage: None,
         }
@@ -208,6 +295,22 @@ impl AgentSession {
         self.config.tools = tools;
     }
 
+    /// Hot-add or update a single tool specification on a live session.
+    pub fn upsert_tool(&mut self, spec: ToolSpec) {
+        if let Some(existing) = self.config.tools.iter_mut().find(|t| t.name == spec.name) {
+            *existing = spec;
+        } else {
+            self.config.tools.push(spec);
+        }
+    }
+
+    /// Hot-remove a registered tool specification by name. Returns `true` if removed.
+    pub fn remove_tool(&mut self, name: &str) -> bool {
+        let before = self.config.tools.len();
+        self.config.tools.retain(|t| t.name != name);
+        self.config.tools.len() < before
+    }
+
     /// Current execution mode (`Normal` or read-only `Plan`).
     pub fn mode(&self) -> SessionMode {
         self.config.mode
@@ -216,6 +319,119 @@ impl AgentSession {
     /// Switch execution mode (`Normal` or read-only `Plan`).
     pub fn set_mode(&mut self, mode: SessionMode) {
         self.config.mode = mode;
+    }
+
+    /// Currently active model name (primary or active fallback profile).
+    pub fn active_model(&self) -> &str {
+        match self
+            .active_fallback_index
+            .and_then(|idx| self.config.fallback_profiles.get(idx))
+        {
+            Some(fb) => &fb.model,
+            None => &self.config.model,
+        }
+    }
+
+    /// Cumulative estimated USD cost computed from the built-in model pricing table.
+    pub fn estimated_cost_usd(&self) -> f64 {
+        self.estimated_cost_usd
+    }
+
+    /// Structured observability snapshot of the session.
+    pub fn metrics(&self) -> SessionMetrics {
+        SessionMetrics {
+            active_model: self.active_model().to_string(),
+            turns_completed: self.turn_id,
+            tool_calls_total: self.tool_calls_total,
+            tool_errors_total: self.tool_errors_total,
+            compactions_total: self.compactions_total,
+            fallbacks_total: self.fallbacks_total,
+            usage: self.usage,
+            estimated_cost_usd: self.estimated_cost_usd,
+        }
+    }
+
+    /// Attach a zero-IO lifecycle hook (`on_pre_request`, `on_pre_tool_use`, `on_post_tool_use`).
+    pub fn add_hook(&mut self, hook: Arc<dyn SessionHook>) {
+        self.hooks.0.push(hook);
+    }
+
+    /// Add a session-scoped permission rule (evaluated alongside `config.permission_rules`).
+    pub fn add_permission_rule(&mut self, rule: PermissionRule) {
+        self.session_permission_rules.push(rule);
+    }
+
+    /// Capture an immutable checkpoint of the current conversation history and return its ID.
+    pub fn create_checkpoint(&mut self, label: Option<String>) -> String {
+        self.next_checkpoint_seq += 1;
+        let id = format!("cp_{}", self.next_checkpoint_seq);
+        self.checkpoints.push(SessionCheckpoint {
+            id: id.clone(),
+            label,
+            turn_id: self.turn_id,
+            message_count: self.messages.len(),
+            usage: self.usage,
+            estimated_cost_usd: self.estimated_cost_usd,
+            messages: self.messages.clone(),
+        });
+        id
+    }
+
+    /// List saved checkpoints in chronological order.
+    pub fn checkpoints(&self) -> Vec<CheckpointSummary> {
+        self.checkpoints
+            .iter()
+            .map(|cp| CheckpointSummary {
+                id: cp.id.clone(),
+                label: cp.label.clone(),
+                turn_id: cp.turn_id,
+                message_count: cp.message_count,
+            })
+            .collect()
+    }
+
+    /// Rewind the session's message history back to `checkpoint_id` and return to `Idle`.
+    pub fn rewind_to_checkpoint(&mut self, checkpoint_id: &str) -> Result<(), HearthError> {
+        let Some(pos) = self.checkpoints.iter().position(|c| c.id == checkpoint_id) else {
+            return Err(HearthError::InvalidState(format!(
+                "checkpoint `{checkpoint_id}` not found"
+            )));
+        };
+        let cp = self.checkpoints[pos].clone();
+        self.checkpoints.truncate(pos + 1);
+        self.messages = cp.messages;
+        self.last_prompt_tokens = 0;
+        self.active_decoder = None;
+        self.active_turn_usage = None;
+        self.pending_approvals.clear();
+        self.approved_queue.clear();
+        self.in_flight_tools.clear();
+        self.inbox.clear_pending_question();
+        self.emit(SessionEvent::CheckpointRewound {
+            checkpoint_id: cp.id,
+            message_count: self.messages.len(),
+        });
+        self.transition(MachineState::Idle);
+        Ok(())
+    }
+
+    /// Fork an independent `AgentSession` starting from the message state at `checkpoint_id`.
+    pub fn fork_from_checkpoint(&self, checkpoint_id: &str) -> Result<Self, HearthError> {
+        let Some(pos) = self.checkpoints.iter().position(|c| c.id == checkpoint_id) else {
+            return Err(HearthError::InvalidState(format!(
+                "checkpoint `{checkpoint_id}` not found"
+            )));
+        };
+        let cp = &self.checkpoints[pos];
+        let mut forked = Self::new(self.config.clone());
+        forked.skills = self.skills.clone();
+        forked.session_permission_rules = self.session_permission_rules.clone();
+        forked.active_fallback_index = self.active_fallback_index;
+        forked.messages = cp.messages.clone();
+        forked.turn_id = cp.turn_id;
+        forked.checkpoints = self.checkpoints[..=pos].to_vec();
+        forked.next_checkpoint_seq = self.next_checkpoint_seq;
+        Ok(forked)
     }
 
     /// Enqueue a step-boundary steer ("change course NOW").
@@ -282,6 +498,7 @@ impl AgentSession {
 
     /// Push a new user message and arm the state machine for inference.
     pub fn push_user_message(&mut self, text: String) {
+        let _ = self.create_checkpoint(Some(format!("before_user_{}", self.next_msg_seq + 1)));
         self.next_msg_seq += 1;
         let msg_id = format!("u_{}", self.next_msg_seq);
         self.messages.push(WireMessage {
@@ -303,6 +520,7 @@ impl AgentSession {
 
     /// Push a multimodal user turn (`Text` / `ImageBase64`) and arm the state machine for inference.
     pub fn push_user_parts(&mut self, parts: Vec<UserPart>) {
+        let _ = self.create_checkpoint(Some(format!("before_user_{}", self.next_msg_seq + 1)));
         let has_image = parts
             .iter()
             .any(|p| matches!(p, UserPart::ImageBase64 { .. }));
@@ -352,6 +570,20 @@ impl AgentSession {
                         format!("exceeded token budget ({})", self.config.max_total_tokens),
                     );
                     self.fail_with(err)
+                } else if self
+                    .config
+                    .max_cost_usd
+                    .is_some_and(|limit| limit > 0.0 && self.estimated_cost_usd >= limit)
+                {
+                    let limit = self.config.max_cost_usd.unwrap_or_default();
+                    let err = ErrorInfo::new(
+                        ErrorCode::CostBudgetExceeded,
+                        format!(
+                            "exceeded cost budget (${:.4} >= ${:.4})",
+                            self.estimated_cost_usd, limit
+                        ),
+                    );
+                    self.fail_with(err)
                 } else if self.should_proactively_compact() {
                     let estimated = self.estimate_context_tokens();
                     let pct = self.config.compaction_threshold_percent;
@@ -371,7 +603,7 @@ impl AgentSession {
                         &wire_messages,
                         &advertised_tools,
                     );
-                    self.active_decoder = Some(SseDecoder::for_provider(self.config.provider));
+                    self.active_decoder = Some(SseDecoder::for_provider(self.active_provider()));
                     self.active_turn_usage = None;
                     self.emit(SessionEvent::TurnStart {
                         turn_id: self.turn_id,
@@ -446,9 +678,10 @@ impl AgentSession {
         if expected_id != req_id {
             return Vec::new();
         }
+        let provider = self.active_provider();
         let decoder = self
             .active_decoder
-            .get_or_insert_with(|| SseDecoder::for_provider(self.config.provider));
+            .get_or_insert_with(|| SseDecoder::for_provider(provider));
 
         let mut emitted = Vec::new();
         match decoder.feed_bytes(bytes) {
@@ -494,10 +727,11 @@ impl AgentSession {
         if expected_id != req_id {
             return;
         }
+        let provider = self.active_provider();
         let decoder = self
             .active_decoder
             .take()
-            .unwrap_or_else(|| SseDecoder::for_provider(self.config.provider));
+            .unwrap_or_else(|| SseDecoder::for_provider(provider));
 
         if status >= 400 {
             let detail = transport_error
@@ -512,6 +746,10 @@ impl AgentSession {
                 }
                 return;
             }
+            if (status == 429 || (500..=599).contains(&status)) && self.try_fallback(detail.clone())
+            {
+                return;
+            }
             let code = match status {
                 401 | 403 => ErrorCode::AuthFailed,
                 429 => ErrorCode::RateLimited,
@@ -521,6 +759,9 @@ impl AgentSession {
             return;
         }
         if let Some(err_msg) = transport_error {
+            if self.try_fallback(err_msg.clone()) {
+                return;
+            }
             self.fail_with(ErrorInfo::new(ErrorCode::HttpFailed, err_msg));
             return;
         }
@@ -540,6 +781,9 @@ impl AgentSession {
             self.usage.total_tokens += u.total_tokens;
             self.usage.cache_read_tokens += u.cache_read_tokens;
             self.usage.cache_creation_tokens += u.cache_creation_tokens;
+            if let Some(delta_cost) = estimate_cost_usd(self.active_model(), u) {
+                self.estimated_cost_usd += delta_cost;
+            }
             if u.prompt_tokens > 0 {
                 self.last_prompt_tokens = u.prompt_tokens;
             }
@@ -628,7 +872,11 @@ impl AgentSession {
             return;
         }
 
+        let mut effective_rules = self.config.permission_rules.clone();
+        effective_rules.extend(self.session_permission_rules.iter().cloned());
+
         for tc in tool_calls {
+            self.tool_calls_total += 1;
             self.emit(SessionEvent::ToolCallScheduled {
                 call_id: tc.call_id.clone(),
                 name: tc.name.clone(),
@@ -692,9 +940,32 @@ impl AgentSession {
                 continue;
             }
 
-            let spec = self.config.tools.iter().find(|t| t.name == tc.name);
+            let spec = self.config.tools.iter().find(|t| t.name == tc.name).cloned();
             let mut tc = tc;
-            tc.risk = spec.map(|s| s.risk).unwrap_or(RiskLevel::Write);
+            tc.risk = spec.as_ref().map(|s| s.risk).unwrap_or(RiskLevel::Write);
+
+            // Run PreToolUse lifecycle hooks (can modify arguments or block execution).
+            let mut blocked_reason: Option<String> = None;
+            for hook in &self.hooks.0 {
+                match hook.on_pre_tool_use(&tc) {
+                    PreToolHookDecision::Proceed => {}
+                    PreToolHookDecision::ModifyArguments(new_args) => {
+                        tc.arguments = new_args;
+                    }
+                    PreToolHookDecision::Block { reason } => {
+                        blocked_reason = Some(reason);
+                        break;
+                    }
+                }
+            }
+            if let Some(reason) = blocked_reason {
+                self.record_tool_result(
+                    tc.call_id,
+                    serde_json::json!({ "blocked_by_hook": true, "reason": reason }),
+                    true,
+                );
+                continue;
+            }
 
             if self.config.mode == SessionMode::Plan && tc.risk != RiskLevel::ReadOnly {
                 self.record_tool_result(
@@ -711,7 +982,7 @@ impl AgentSession {
                 continue;
             }
 
-            match evaluate_tool_call(spec, &tc) {
+            match evaluate_tool_call_with_rules(spec.as_ref(), &tc, &effective_rules) {
                 ApprovalDecision::Allow => {
                     self.approved_queue.push_back(tc);
                 }
@@ -759,6 +1030,18 @@ impl AgentSession {
 
     /// Resolve one pending approval request.
     pub fn submit_approval(&mut self, call_id: &str, approved: bool, reason: Option<String>) {
+        self.submit_approval_with_remember(call_id, approved, false, reason);
+    }
+
+    /// Resolve one pending approval request, optionally remembering an approval for the
+    /// remainder of this session ("always allow `<tool>` in this session").
+    pub fn submit_approval_with_remember(
+        &mut self,
+        call_id: &str,
+        approved: bool,
+        remember_for_session: bool,
+        reason: Option<String>,
+    ) {
         let Some(pos) = self
             .pending_approvals
             .iter()
@@ -774,6 +1057,15 @@ impl AgentSession {
         });
 
         if approved {
+            if remember_for_session {
+                self.session_permission_rules.push(PermissionRule {
+                    tool: req.name.clone(),
+                    arg_key: None,
+                    arg_prefix: None,
+                    effect: PermissionEffect::Allow,
+                    reason: Some("remembered by user for session".to_string()),
+                });
+            }
             self.approved_queue.push_back(ToolCallRequest {
                 call_id: req.call_id,
                 name: req.name,
@@ -863,6 +1155,7 @@ impl AgentSession {
         self.messages = compacted;
         self.last_prompt_tokens = 0;
         self.compactions_in_turn += 1;
+        self.compactions_total += 1;
 
         self.emit(SessionEvent::CompactionOccurred {
             truncated_turn_count,
@@ -886,7 +1179,7 @@ impl AgentSession {
         let summary = if sse_bytes.is_empty() {
             String::new()
         } else {
-            let mut decoder = SseDecoder::for_provider(self.config.provider);
+            let mut decoder = SseDecoder::for_provider(self.active_provider());
             if decoder.feed_bytes(sse_bytes).is_ok() {
                 decoder
                     .finish()
@@ -1034,7 +1327,18 @@ impl AgentSession {
         }
     }
 
-    fn record_tool_result(&mut self, call_id: String, output: serde_json::Value, is_error: bool) {
+    fn record_tool_result(
+        &mut self,
+        call_id: String,
+        mut output: serde_json::Value,
+        mut is_error: bool,
+    ) {
+        for hook in &self.hooks.0 {
+            hook.on_post_tool_use(&call_id, &mut output, &mut is_error);
+        }
+        if is_error {
+            self.tool_errors_total += 1;
+        }
         let raw_str = serde_json::to_string(&output).unwrap_or_else(|_| "{}".to_string());
         let content_str = if self.config.max_tool_output_bytes > 0
             && raw_str.len() > self.config.max_tool_output_bytes
@@ -1069,6 +1373,60 @@ impl AgentSession {
             },
             None => self.usage,
         }
+    }
+
+    fn active_provider(&self) -> ProviderKind {
+        match self
+            .active_fallback_index
+            .and_then(|idx| self.config.fallback_profiles.get(idx))
+        {
+            Some(fb) => fb.provider,
+            None => self.config.provider,
+        }
+    }
+
+    fn active_endpoint(&self) -> (ProviderKind, &str, &str, &str, &[(String, String)]) {
+        match self
+            .active_fallback_index
+            .and_then(|idx| self.config.fallback_profiles.get(idx))
+        {
+            Some(fb) => (
+                fb.provider,
+                fb.base_url.as_str(),
+                fb.api_key.as_str(),
+                fb.model.as_str(),
+                fb.extra_headers.as_slice(),
+            ),
+            None => (
+                self.config.provider,
+                self.config.base_url.as_str(),
+                self.config.api_key.as_str(),
+                self.config.model.as_str(),
+                self.config.extra_headers.as_slice(),
+            ),
+        }
+    }
+
+    fn try_fallback(&mut self, reason: String) -> bool {
+        let next_idx = match self.active_fallback_index {
+            None => 0,
+            Some(i) => i + 1,
+        };
+        if next_idx >= self.config.fallback_profiles.len() {
+            return false;
+        }
+        let from_model = self.active_model().to_string();
+        self.active_fallback_index = Some(next_idx);
+        let to_model = self.active_model().to_string();
+        self.fallbacks_total += 1;
+        self.turns_in_request = self.turns_in_request.saturating_sub(1);
+        self.emit(SessionEvent::ProviderFallback {
+            from_model,
+            to_model,
+            reason,
+        });
+        self.transition(MachineState::ReadyToInfer);
+        true
     }
 
     fn fail_with(&mut self, error: ErrorInfo) -> NextAction {
@@ -1136,6 +1494,7 @@ impl AgentSession {
         wire_messages: &[WireMessage],
         advertised_tools: &[ToolSpec],
     ) -> HttpRequestSpec {
+        let (provider, base_url, api_key, model, extra_headers) = self.active_endpoint();
         let options = RequestOptions {
             temperature: self.config.temperature,
             top_p: self.config.top_p,
@@ -1144,21 +1503,21 @@ impl AgentSession {
             response_format: self.config.response_format.clone(),
             enable_prompt_caching: self.config.enable_prompt_caching,
         };
-        let mut req = match self.config.provider {
+        let mut req = match provider {
             ProviderKind::OpenAiCompatible => build_openai_chat_request_with_options(
                 req_id,
-                &self.config.base_url,
-                &self.config.api_key,
-                &self.config.model,
+                base_url,
+                api_key,
+                model,
                 wire_messages,
                 advertised_tools,
                 &options,
             ),
             ProviderKind::AnthropicMessages => build_anthropic_messages_request_with_options(
                 req_id,
-                &self.config.base_url,
-                &self.config.api_key,
-                &self.config.model,
+                base_url,
+                api_key,
+                model,
                 self.config.max_output_tokens,
                 wire_messages,
                 advertised_tools,
@@ -1166,17 +1525,20 @@ impl AgentSession {
             ),
             ProviderKind::GeminiNative => build_gemini_generate_content_request_with_options(
                 req_id,
-                &self.config.base_url,
-                &self.config.api_key,
-                &self.config.model,
+                base_url,
+                api_key,
+                model,
                 self.config.max_output_tokens,
                 wire_messages,
                 advertised_tools,
                 &options,
             ),
         };
-        if !self.config.extra_headers.is_empty() {
-            req.headers.extend(self.config.extra_headers.iter().cloned());
+        if !extra_headers.is_empty() {
+            req.headers.extend(extra_headers.iter().cloned());
+        }
+        for hook in &self.hooks.0 {
+            hook.on_pre_request(&mut req);
         }
         req
     }

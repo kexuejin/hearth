@@ -111,6 +111,12 @@ public object NoPointer
 public interface HearthSessionInterface {
     
     /**
+     * Add a session-scoped JSON-encoded `PermissionRule`.
+     */
+    @Throws(HearthFfiException::class)
+    public fun `addPermissionRuleJson`(`ruleJson`: kotlin.String)
+    
+    /**
      * Apply a host-generated context summary, replacing older turns while keeping recent turns.
      */
     @Throws(HearthFfiException::class)
@@ -129,6 +135,18 @@ public interface HearthSessionInterface {
     public fun `cancel`()
     
     /**
+     * Return a JSON-encoded list of `CheckpointSummary` records for this session.
+     */
+    @Throws(HearthFfiException::class)
+    public fun `checkpointsJson`(): kotlin.String
+    
+    /**
+     * Capture an immutable conversation checkpoint and return its ID (e.g. `"cp_1"`).
+     */
+    @Throws(HearthFfiException::class)
+    public fun `createCheckpoint`(`label`: kotlin.String?): kotlin.String
+    
+    /**
      * Feed raw SSE response bytes; returns a JSON-encoded `Vec<SessionEvent>`.
      */
     @Throws(HearthFfiException::class)
@@ -145,6 +163,18 @@ public interface HearthSessionInterface {
      */
     @Throws(HearthFfiException::class)
     public fun `followup`(`message`: kotlin.String)
+    
+    /**
+     * Fork an independent `HearthSession` starting from `checkpoint_id`.
+     */
+    @Throws(HearthFfiException::class)
+    public fun `forkFromCheckpoint`(`checkpointId`: kotlin.String): HearthSession
+    
+    /**
+     * Return a JSON-encoded `SessionMetrics` observability snapshot.
+     */
+    @Throws(HearthFfiException::class)
+    public fun `metricsJson`(): kotlin.String
     
     /**
      * Pop the next queued followup message, if any.
@@ -169,6 +199,18 @@ public interface HearthSessionInterface {
      */
     @Throws(HearthFfiException::class)
     public fun `registerSkillMarkdown`(`markdown`: kotlin.String): kotlin.String?
+    
+    /**
+     * Hot-remove a registered tool by name; returns `true` if removed.
+     */
+    @Throws(HearthFfiException::class)
+    public fun `removeTool`(`name`: kotlin.String): kotlin.Boolean
+    
+    /**
+     * Rewind the session back to `checkpoint_id` and return to `Idle`.
+     */
+    @Throws(HearthFfiException::class)
+    public fun `rewindToCheckpoint`(`checkpointId`: kotlin.String)
     
     /**
      * Switch execution mode (`"normal"` or read-only `"plan"`).
@@ -201,6 +243,12 @@ public interface HearthSessionInterface {
     public fun `submitApproval`(`callId`: kotlin.String, `approved`: kotlin.Boolean, `reason`: kotlin.String?)
     
     /**
+     * Resolve a pending approval request, optionally remembering an approval for the session.
+     */
+    @Throws(HearthFfiException::class)
+    public fun `submitApprovalWithRemember`(`callId`: kotlin.String, `approved`: kotlin.Boolean, `rememberForSession`: kotlin.Boolean, `reason`: kotlin.String?)
+    
+    /**
      * Feed a completed tool execution result back into the session.
      */
     @Throws(HearthFfiException::class)
@@ -211,6 +259,12 @@ public interface HearthSessionInterface {
      */
     @Throws(HearthFfiException::class)
     public fun `submitUserAnswer`(`questionId`: kotlin.String, `answer`: kotlin.String): kotlin.Boolean
+    
+    /**
+     * Hot-add or update a single JSON-encoded `ToolSpec` on a live session.
+     */
+    @Throws(HearthFfiException::class)
+    public fun `upsertToolJson`(`specJson`: kotlin.String)
     
     public companion object
 }
@@ -235,6 +289,12 @@ public expect open class HearthSession: Disposable, HearthSessionInterface {
 
     
     /**
+     * Add a session-scoped JSON-encoded `PermissionRule`.
+     */
+    @Throws(HearthFfiException::class)
+    public override fun `addPermissionRuleJson`(`ruleJson`: kotlin.String)
+    
+    /**
      * Apply a host-generated context summary, replacing older turns while keeping recent turns.
      */
     @Throws(HearthFfiException::class)
@@ -253,6 +313,18 @@ public expect open class HearthSession: Disposable, HearthSessionInterface {
     public override fun `cancel`()
     
     /**
+     * Return a JSON-encoded list of `CheckpointSummary` records for this session.
+     */
+    @Throws(HearthFfiException::class)
+    public override fun `checkpointsJson`(): kotlin.String
+    
+    /**
+     * Capture an immutable conversation checkpoint and return its ID (e.g. `"cp_1"`).
+     */
+    @Throws(HearthFfiException::class)
+    public override fun `createCheckpoint`(`label`: kotlin.String?): kotlin.String
+    
+    /**
      * Feed raw SSE response bytes; returns a JSON-encoded `Vec<SessionEvent>`.
      */
     @Throws(HearthFfiException::class)
@@ -269,6 +341,18 @@ public expect open class HearthSession: Disposable, HearthSessionInterface {
      */
     @Throws(HearthFfiException::class)
     public override fun `followup`(`message`: kotlin.String)
+    
+    /**
+     * Fork an independent `HearthSession` starting from `checkpoint_id`.
+     */
+    @Throws(HearthFfiException::class)
+    public override fun `forkFromCheckpoint`(`checkpointId`: kotlin.String): HearthSession
+    
+    /**
+     * Return a JSON-encoded `SessionMetrics` observability snapshot.
+     */
+    @Throws(HearthFfiException::class)
+    public override fun `metricsJson`(): kotlin.String
     
     /**
      * Pop the next queued followup message, if any.
@@ -293,6 +377,18 @@ public expect open class HearthSession: Disposable, HearthSessionInterface {
      */
     @Throws(HearthFfiException::class)
     public override fun `registerSkillMarkdown`(`markdown`: kotlin.String): kotlin.String?
+    
+    /**
+     * Hot-remove a registered tool by name; returns `true` if removed.
+     */
+    @Throws(HearthFfiException::class)
+    public override fun `removeTool`(`name`: kotlin.String): kotlin.Boolean
+    
+    /**
+     * Rewind the session back to `checkpoint_id` and return to `Idle`.
+     */
+    @Throws(HearthFfiException::class)
+    public override fun `rewindToCheckpoint`(`checkpointId`: kotlin.String)
     
     /**
      * Switch execution mode (`"normal"` or read-only `"plan"`).
@@ -325,6 +421,12 @@ public expect open class HearthSession: Disposable, HearthSessionInterface {
     public override fun `submitApproval`(`callId`: kotlin.String, `approved`: kotlin.Boolean, `reason`: kotlin.String?)
     
     /**
+     * Resolve a pending approval request, optionally remembering an approval for the session.
+     */
+    @Throws(HearthFfiException::class)
+    public override fun `submitApprovalWithRemember`(`callId`: kotlin.String, `approved`: kotlin.Boolean, `rememberForSession`: kotlin.Boolean, `reason`: kotlin.String?)
+    
+    /**
      * Feed a completed tool execution result back into the session.
      */
     @Throws(HearthFfiException::class)
@@ -335,6 +437,12 @@ public expect open class HearthSession: Disposable, HearthSessionInterface {
      */
     @Throws(HearthFfiException::class)
     public override fun `submitUserAnswer`(`questionId`: kotlin.String, `answer`: kotlin.String): kotlin.Boolean
+    
+    /**
+     * Hot-add or update a single JSON-encoded `ToolSpec` on a live session.
+     */
+    @Throws(HearthFfiException::class)
+    public override fun `upsertToolJson`(`specJson`: kotlin.String)
     
 
     public companion object {

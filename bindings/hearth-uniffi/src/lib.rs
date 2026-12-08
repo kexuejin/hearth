@@ -157,6 +157,92 @@ impl HearthSession {
         Ok(())
     }
 
+    /// Resolve a pending approval request, optionally remembering an approval for the session.
+    pub fn submit_approval_with_remember(
+        &self,
+        call_id: String,
+        approved: bool,
+        remember_for_session: bool,
+        reason: Option<String>,
+    ) -> Result<(), HearthFfiError> {
+        let mut guard = self.inner.lock().map_err(|_| HearthFfiError::Internal)?;
+        guard.submit_approval_with_remember(&call_id, approved, remember_for_session, reason);
+        Ok(())
+    }
+
+    /// Add a session-scoped JSON-encoded `PermissionRule`.
+    pub fn add_permission_rule_json(&self, rule_json: String) -> Result<(), HearthFfiError> {
+        let rule: hearth_proto::PermissionRule =
+            serde_json::from_str(&rule_json).map_err(|e| HearthFfiError::InvalidPayload {
+                detail: e.to_string(),
+            })?;
+        let mut guard = self.inner.lock().map_err(|_| HearthFfiError::Internal)?;
+        guard.add_permission_rule(rule);
+        Ok(())
+    }
+
+    /// Hot-add or update a single JSON-encoded `ToolSpec` on a live session.
+    pub fn upsert_tool_json(&self, spec_json: String) -> Result<(), HearthFfiError> {
+        let spec: hearth_proto::ToolSpec =
+            serde_json::from_str(&spec_json).map_err(|e| HearthFfiError::InvalidPayload {
+                detail: e.to_string(),
+            })?;
+        let mut guard = self.inner.lock().map_err(|_| HearthFfiError::Internal)?;
+        guard.upsert_tool(spec);
+        Ok(())
+    }
+
+    /// Hot-remove a registered tool by name; returns `true` if removed.
+    pub fn remove_tool(&self, name: String) -> Result<bool, HearthFfiError> {
+        let mut guard = self.inner.lock().map_err(|_| HearthFfiError::Internal)?;
+        Ok(guard.remove_tool(&name))
+    }
+
+    /// Capture an immutable conversation checkpoint and return its ID (e.g. `"cp_1"`).
+    pub fn create_checkpoint(&self, label: Option<String>) -> Result<String, HearthFfiError> {
+        let mut guard = self.inner.lock().map_err(|_| HearthFfiError::Internal)?;
+        Ok(guard.create_checkpoint(label))
+    }
+
+    /// Return a JSON-encoded list of `CheckpointSummary` records for this session.
+    pub fn checkpoints_json(&self) -> Result<String, HearthFfiError> {
+        let guard = self.inner.lock().map_err(|_| HearthFfiError::Internal)?;
+        serde_json::to_string(&guard.checkpoints()).map_err(|e| HearthFfiError::InvalidPayload {
+            detail: e.to_string(),
+        })
+    }
+
+    /// Rewind the session back to `checkpoint_id` and return to `Idle`.
+    pub fn rewind_to_checkpoint(&self, checkpoint_id: String) -> Result<(), HearthFfiError> {
+        let mut guard = self.inner.lock().map_err(|_| HearthFfiError::Internal)?;
+        guard
+            .rewind_to_checkpoint(&checkpoint_id)
+            .map_err(|e| HearthFfiError::InvalidPayload {
+                detail: e.to_string(),
+            })
+    }
+
+    /// Fork an independent `HearthSession` starting from `checkpoint_id`.
+    pub fn fork_from_checkpoint(&self, checkpoint_id: String) -> Result<Self, HearthFfiError> {
+        let guard = self.inner.lock().map_err(|_| HearthFfiError::Internal)?;
+        let forked = guard
+            .fork_from_checkpoint(&checkpoint_id)
+            .map_err(|e| HearthFfiError::InvalidPayload {
+                detail: e.to_string(),
+            })?;
+        Ok(Self {
+            inner: Mutex::new(forked),
+        })
+    }
+
+    /// Return a JSON-encoded `SessionMetrics` observability snapshot.
+    pub fn metrics_json(&self) -> Result<String, HearthFfiError> {
+        let guard = self.inner.lock().map_err(|_| HearthFfiError::Internal)?;
+        serde_json::to_string(&guard.metrics()).map_err(|e| HearthFfiError::InvalidPayload {
+            detail: e.to_string(),
+        })
+    }
+
     /// Feed a completed tool execution result back into the session.
     pub fn submit_tool_result(
         &self,

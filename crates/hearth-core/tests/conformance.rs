@@ -34,6 +34,9 @@ fn base_config() -> SessionConfig {
         reasoning_effort: None,
         thinking_budget_tokens: None,
         response_format: None,
+        fallback_profiles: Vec::new(),
+        permission_rules: Vec::new(),
+        max_cost_usd: None,
         extra_headers: Vec::new(),
         tools: vec![
             ToolSpec {

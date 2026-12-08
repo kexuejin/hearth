@@ -143,6 +143,15 @@ pub enum SessionEvent {
         truncated_turn_count: u32,
         summary: String,
     },
+    ProviderFallback {
+        from_model: String,
+        to_model: String,
+        reason: String,
+    },
+    CheckpointRewound {
+        checkpoint_id: String,
+        message_count: usize,
+    },
     StateChanged {
         phase: SessionPhase,
     },

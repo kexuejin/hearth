@@ -27,6 +27,36 @@ pub enum RiskLevel {
     High,
 }
 
+/// Decision outcome for a fine-grained tool permission rule.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionEffect {
+    /// Auto-allow matching tool invocations without prompting.
+    Allow,
+    /// Always prompt the user for approval even if the tool is `ReadOnly`.
+    Ask,
+    /// Always deny matching tool invocations fail-closed.
+    Deny,
+}
+
+/// Declarative tool permission rule matching tool name and optional argument prefix.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PermissionRule {
+    /// Tool name to match, or `"*"` to match any tool.
+    pub tool: String,
+    /// Optional JSON object key inside tool arguments to inspect (e.g. `"command"`, `"path"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arg_key: Option<String>,
+    /// Optional prefix matched against the selected argument string (or serialized JSON if `arg_key` is omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arg_prefix: Option<String>,
+    /// Rule effect (`allow`, `ask`, or `deny`).
+    pub effect: PermissionEffect,
+    /// Optional human-readable rationale surfaced on denial or approval prompts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// MCP-aligned tool schema registered by the host.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ToolSpec {

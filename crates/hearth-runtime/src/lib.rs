@@ -7,11 +7,11 @@ pub mod skill_fs;
 pub mod tools;
 pub mod workspace;
 
-pub use driver::{CancelToken, HostCallbacks, RuntimeConfig, RuntimeDriver};
-pub use mcp::McpStdioClient;
+pub use driver::{CancelToken, HostCallbacks, RuntimeConfig, RuntimeDriver, TurnTelemetry};
+pub use mcp::{McpHttpClient, McpStdioClient};
 pub use persistence::{redact_sensitive_text, JsonlPersistence, SessionIndex, SessionRecord};
 pub use skill_fs::{default_skill_roots, scan_skill_roots, ScannedSkill, SkillLock, SkillScanReport};
-pub use tools::{RuntimeTool, ToolRouter};
+pub use tools::{RuntimeTool, ToolExecutionPolicy, ToolRouter};
 pub use workspace::{
     compose_system_prompt_with_workspace, load_workspace_instructions, WorkspaceInstructions,
     MAX_WORKSPACE_INSTRUCTIONS_BYTES,

@@ -154,17 +154,27 @@ void * uniffi_hearth_uniffi_fn_constructor_hearthsession_from_config_json(RustBu
 );
 void * uniffi_hearth_uniffi_fn_constructor_hearthsession_from_snapshot_json(RustBuffer snapshotJson, UniffiRustCallStatus *_Nonnull out_status
 );
+void uniffi_hearth_uniffi_fn_method_hearthsession_add_permission_rule_json(void * ptr, RustBuffer ruleJson, UniffiRustCallStatus *_Nonnull out_status
+);
 int32_t uniffi_hearth_uniffi_fn_method_hearthsession_apply_compaction(void * ptr, RustBuffer summary, RustBuffer keepRecentTurns, UniffiRustCallStatus *_Nonnull out_status
 );
 int32_t uniffi_hearth_uniffi_fn_method_hearthsession_apply_compaction_from_sse(void * ptr, RustBuffer sseBytes, RustBuffer keepRecentTurns, UniffiRustCallStatus *_Nonnull out_status
 );
 void uniffi_hearth_uniffi_fn_method_hearthsession_cancel(void * ptr, UniffiRustCallStatus *_Nonnull out_status
 );
+RustBuffer uniffi_hearth_uniffi_fn_method_hearthsession_checkpoints_json(void * ptr, UniffiRustCallStatus *_Nonnull out_status
+);
+RustBuffer uniffi_hearth_uniffi_fn_method_hearthsession_create_checkpoint(void * ptr, RustBuffer label, UniffiRustCallStatus *_Nonnull out_status
+);
 RustBuffer uniffi_hearth_uniffi_fn_method_hearthsession_feed_sse_bytes(void * ptr, RustBuffer reqId, RustBuffer bytes, UniffiRustCallStatus *_Nonnull out_status
 );
 void uniffi_hearth_uniffi_fn_method_hearthsession_finish_http(void * ptr, RustBuffer reqId, int16_t status, RustBuffer transportError, UniffiRustCallStatus *_Nonnull out_status
 );
 void uniffi_hearth_uniffi_fn_method_hearthsession_followup(void * ptr, RustBuffer message, UniffiRustCallStatus *_Nonnull out_status
+);
+void * uniffi_hearth_uniffi_fn_method_hearthsession_fork_from_checkpoint(void * ptr, RustBuffer checkpointId, UniffiRustCallStatus *_Nonnull out_status
+);
+RustBuffer uniffi_hearth_uniffi_fn_method_hearthsession_metrics_json(void * ptr, UniffiRustCallStatus *_Nonnull out_status
 );
 RustBuffer uniffi_hearth_uniffi_fn_method_hearthsession_pop_followup(void * ptr, UniffiRustCallStatus *_Nonnull out_status
 );
@@ -173,6 +183,10 @@ void uniffi_hearth_uniffi_fn_method_hearthsession_push_user_message(void * ptr, 
 void uniffi_hearth_uniffi_fn_method_hearthsession_push_user_parts_json(void * ptr, RustBuffer partsJson, UniffiRustCallStatus *_Nonnull out_status
 );
 RustBuffer uniffi_hearth_uniffi_fn_method_hearthsession_register_skill_markdown(void * ptr, RustBuffer markdown, UniffiRustCallStatus *_Nonnull out_status
+);
+int8_t uniffi_hearth_uniffi_fn_method_hearthsession_remove_tool(void * ptr, RustBuffer name, UniffiRustCallStatus *_Nonnull out_status
+);
+void uniffi_hearth_uniffi_fn_method_hearthsession_rewind_to_checkpoint(void * ptr, RustBuffer checkpointId, UniffiRustCallStatus *_Nonnull out_status
 );
 void uniffi_hearth_uniffi_fn_method_hearthsession_set_mode(void * ptr, RustBuffer mode, UniffiRustCallStatus *_Nonnull out_status
 );
@@ -184,9 +198,13 @@ RustBuffer uniffi_hearth_uniffi_fn_method_hearthsession_step_json(void * ptr, Un
 );
 void uniffi_hearth_uniffi_fn_method_hearthsession_submit_approval(void * ptr, RustBuffer callId, int8_t approved, RustBuffer reason, UniffiRustCallStatus *_Nonnull out_status
 );
+void uniffi_hearth_uniffi_fn_method_hearthsession_submit_approval_with_remember(void * ptr, RustBuffer callId, int8_t approved, int8_t rememberForSession, RustBuffer reason, UniffiRustCallStatus *_Nonnull out_status
+);
 void uniffi_hearth_uniffi_fn_method_hearthsession_submit_tool_result(void * ptr, RustBuffer callId, RustBuffer outputJson, int8_t isError, UniffiRustCallStatus *_Nonnull out_status
 );
 int8_t uniffi_hearth_uniffi_fn_method_hearthsession_submit_user_answer(void * ptr, RustBuffer questionId, RustBuffer answer, UniffiRustCallStatus *_Nonnull out_status
+);
+void uniffi_hearth_uniffi_fn_method_hearthsession_upsert_tool_json(void * ptr, RustBuffer specJson, UniffiRustCallStatus *_Nonnull out_status
 );
 RustBuffer uniffi_hearth_uniffi_fn_func_error_codes(UniffiRustCallStatus *_Nonnull out_status
     
@@ -317,6 +335,9 @@ int16_t uniffi_hearth_uniffi_checksum_func_provider_presets_json(void
 int16_t uniffi_hearth_uniffi_checksum_func_session_config_from_preset_json(void
     
 );
+int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_add_permission_rule_json(void
+    
+);
 int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_apply_compaction(void
     
 );
@@ -326,6 +347,12 @@ int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_apply_compaction_from
 int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_cancel(void
     
 );
+int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_checkpoints_json(void
+    
+);
+int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_create_checkpoint(void
+    
+);
 int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_feed_sse_bytes(void
     
 );
@@ -333,6 +360,12 @@ int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_finish_http(void
     
 );
 int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_followup(void
+    
+);
+int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_fork_from_checkpoint(void
+    
+);
+int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_metrics_json(void
     
 );
 int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_pop_followup(void
@@ -345,6 +378,12 @@ int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_push_user_parts_json(
     
 );
 int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_register_skill_markdown(void
+    
+);
+int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_remove_tool(void
+    
+);
+int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_rewind_to_checkpoint(void
     
 );
 int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_set_mode(void
@@ -362,10 +401,16 @@ int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_step_json(void
 int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_submit_approval(void
     
 );
+int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_submit_approval_with_remember(void
+    
+);
 int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_submit_tool_result(void
     
 );
 int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_submit_user_answer(void
+    
+);
+int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_upsert_tool_json(void
     
 );
 int16_t uniffi_hearth_uniffi_checksum_constructor_hearthsession_from_config_json(void
