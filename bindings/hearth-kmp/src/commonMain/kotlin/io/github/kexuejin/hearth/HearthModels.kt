@@ -48,6 +48,32 @@ data class ToolSpec(
 )
 
 @Serializable
+enum class ReasoningEffort {
+    @SerialName("low") LOW,
+    @SerialName("medium") MEDIUM,
+    @SerialName("high") HIGH,
+}
+
+@Serializable
+sealed class ResponseFormat {
+    @Serializable
+    @SerialName("text")
+    data object Text : ResponseFormat()
+
+    @Serializable
+    @SerialName("json_object")
+    data object JsonObject : ResponseFormat()
+
+    @Serializable
+    @SerialName("json_schema")
+    data class JsonSchema(
+        val name: String,
+        val schema: JsonElement,
+        val strict: Boolean = true,
+    ) : ResponseFormat()
+}
+
+@Serializable
 data class SessionConfig(
     val provider: String = "open_ai_compatible",
     @SerialName("base_url") val baseUrl: String,
@@ -62,6 +88,13 @@ data class SessionConfig(
     @SerialName("compaction_keep_recent_turns") val compactionKeepRecentTurns: Int = 2,
     @SerialName("max_compactions_per_turn") val maxCompactionsPerTurn: Int = 2,
     val mode: SessionMode = SessionMode.NORMAL,
+    @SerialName("max_tool_output_bytes") val maxToolOutputBytes: Int = 32 * 1024,
+    @SerialName("enable_prompt_caching") val enablePromptCaching: Boolean = false,
+    val temperature: Float? = null,
+    @SerialName("top_p") val topP: Float? = null,
+    @SerialName("reasoning_effort") val reasoningEffort: ReasoningEffort? = null,
+    @SerialName("thinking_budget_tokens") val thinkingBudgetTokens: Int? = null,
+    @SerialName("response_format") val responseFormat: ResponseFormat? = null,
     @SerialName("extra_headers") val extraHeaders: List<List<String>> = emptyList(),
     val tools: List<ToolSpec> = emptyList(),
 )
@@ -127,6 +160,8 @@ data class TokenUsage(
     @SerialName("prompt_tokens") val promptTokens: Long = 0,
     @SerialName("completion_tokens") val completionTokens: Long = 0,
     @SerialName("total_tokens") val totalTokens: Long = 0,
+    @SerialName("cache_read_tokens") val cacheReadTokens: Long = 0,
+    @SerialName("cache_creation_tokens") val cacheCreationTokens: Long = 0,
 )
 
 @Serializable

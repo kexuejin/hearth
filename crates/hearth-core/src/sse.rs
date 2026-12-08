@@ -2,10 +2,30 @@
 //! OpenAI-compatible Chat Completions and Anthropic Messages APIs.
 
 use hearth_proto::{
-    ContentBlock, ErrorCode, ErrorInfo, HttpRequestSpec, TokenUsage, ToolSpec, UserPart,
+    ContentBlock, ErrorCode, ErrorInfo, HttpRequestSpec, ReasoningEffort, ResponseFormat,
+    TokenUsage, ToolSpec, UserPart,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// Optional per-request sampling, reasoning budget, structured output, and prompt caching controls.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct RequestOptions {
+    pub temperature: Option<f32>,
+    pub top_p: Option<f32>,
+    pub reasoning_effort: Option<ReasoningEffort>,
+    pub thinking_budget_tokens: Option<u32>,
+    pub response_format: Option<ResponseFormat>,
+    pub enable_prompt_caching: bool,
+}
+
+fn effort_to_budget_tokens(effort: ReasoningEffort) -> u32 {
+    match effort {
+        ReasoningEffort::Low => 1_024,
+        ReasoningEffort::Medium => 4_096,
+        ReasoningEffort::High => 16_384,
+    }
+}
 
 /// Wire protocol family selected by `SessionConfig::provider`.
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -53,7 +73,7 @@ pub struct WireToolFunction {
     pub arguments: String,
 }
 
-/// Build an OpenAI-compatible streaming Chat Completions request.
+/// Build an OpenAI-compatible streaming Chat Completions request with default options.
 pub fn build_openai_chat_request(
     req_id: String,
     base_url: &str,
@@ -61,6 +81,27 @@ pub fn build_openai_chat_request(
     model: &str,
     messages: &[WireMessage],
     tools: &[ToolSpec],
+) -> HttpRequestSpec {
+    build_openai_chat_request_with_options(
+        req_id,
+        base_url,
+        api_key,
+        model,
+        messages,
+        tools,
+        &RequestOptions::default(),
+    )
+}
+
+/// Build an OpenAI-compatible streaming Chat Completions request with sampling, reasoning, and schema options.
+pub fn build_openai_chat_request_with_options(
+    req_id: String,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    messages: &[WireMessage],
+    tools: &[ToolSpec],
+    options: &RequestOptions,
 ) -> HttpRequestSpec {
     let trimmed = base_url.trim_end_matches('/');
     let url = if trimmed.ends_with("/chat/completions") {
@@ -128,6 +169,43 @@ pub fn build_openai_chat_request(
         "stream_options": { "include_usage": true },
     });
 
+    if let Some(temp) = options.temperature {
+        payload["temperature"] = serde_json::json!(temp);
+    }
+    if let Some(top_p) = options.top_p {
+        payload["top_p"] = serde_json::json!(top_p);
+    }
+    if let Some(effort) = options.reasoning_effort {
+        let s = match effort {
+            ReasoningEffort::Low => "low",
+            ReasoningEffort::Medium => "medium",
+            ReasoningEffort::High => "high",
+        };
+        payload["reasoning_effort"] = serde_json::Value::String(s.to_string());
+    }
+    if let Some(fmt) = &options.response_format {
+        match fmt {
+            ResponseFormat::Text => {}
+            ResponseFormat::JsonObject => {
+                payload["response_format"] = serde_json::json!({ "type": "json_object" });
+            }
+            ResponseFormat::JsonSchema {
+                name,
+                schema,
+                strict,
+            } => {
+                payload["response_format"] = serde_json::json!({
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": name,
+                        "schema": schema,
+                        "strict": strict,
+                    }
+                });
+            }
+        }
+    }
+
     if !tools.is_empty() {
         let tool_defs: Vec<serde_json::Value> = tools
             .iter()
@@ -154,12 +232,7 @@ pub fn build_openai_chat_request(
     }
 }
 
-/// Build an Anthropic Messages API streaming request (`POST /v1/messages`).
-///
-/// - Extracts `role == "system"` into the top-level `system` field.
-/// - Converts assistant `tool_calls` into Anthropic `tool_use` content blocks.
-/// - Merges consecutive `role == "tool"` messages into a single `user` message
-///   of `tool_result` blocks as required by the Messages API.
+/// Build an Anthropic Messages API streaming request (`POST /v1/messages`) with default options.
 pub fn build_anthropic_messages_request(
     req_id: String,
     base_url: &str,
@@ -168,6 +241,31 @@ pub fn build_anthropic_messages_request(
     max_tokens: u32,
     messages: &[WireMessage],
     tools: &[ToolSpec],
+) -> HttpRequestSpec {
+    build_anthropic_messages_request_with_options(
+        req_id,
+        base_url,
+        api_key,
+        model,
+        max_tokens,
+        messages,
+        tools,
+        &RequestOptions::default(),
+    )
+}
+
+/// Build an Anthropic Messages API streaming request (`POST /v1/messages`) with
+/// prompt caching breakpoints, thinking budget, sampling, and structured output options.
+#[allow(clippy::too_many_arguments)]
+pub fn build_anthropic_messages_request_with_options(
+    req_id: String,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    max_tokens: u32,
+    messages: &[WireMessage],
+    tools: &[ToolSpec],
+    options: &RequestOptions,
 ) -> HttpRequestSpec {
     let trimmed = base_url.trim_end_matches('/');
     let url = if trimmed.ends_with("/messages") {
@@ -185,7 +283,7 @@ pub fn build_anthropic_messages_request(
         headers.push(("x-api-key".to_string(), api_key.to_string()));
     }
 
-    let mut system_parts = Vec::new();
+    let mut system_parts: Vec<String> = Vec::new();
     let mut anthropic_messages: Vec<serde_json::Value> = Vec::new();
     let mut pending_tool_results: Vec<serde_json::Value> = Vec::new();
 
@@ -232,7 +330,7 @@ pub fn build_anthropic_messages_request(
             "system" => {
                 if let Some(c) = &msg.content {
                     if !c.is_empty() {
-                        system_parts.push(c.as_str());
+                        system_parts.push(c.clone());
                     }
                 }
             }
@@ -325,14 +423,81 @@ pub fn build_anthropic_messages_request(
     }
     flush_tool_results(&mut pending_tool_results, &mut anthropic_messages);
 
+    if let Some(fmt) = &options.response_format {
+        match fmt {
+            ResponseFormat::Text => {}
+            ResponseFormat::JsonObject => {
+                system_parts.push("Respond with a valid JSON object only.".to_string());
+            }
+            ResponseFormat::JsonSchema { name, schema, .. } => {
+                system_parts.push(format!(
+                    "Respond with a valid JSON object conforming to schema `{name}`: {schema}"
+                ));
+            }
+        }
+    }
+
+    if options.enable_prompt_caching {
+        if let Some(last_msg) = anthropic_messages.last_mut() {
+            match last_msg.get_mut("content") {
+                Some(serde_json::Value::Array(arr)) => {
+                    if let Some(last_block) = arr.last_mut().and_then(|b| b.as_object_mut()) {
+                        last_block.insert(
+                            "cache_control".into(),
+                            serde_json::json!({ "type": "ephemeral" }),
+                        );
+                    }
+                }
+                Some(serde_json::Value::String(text)) if !text.is_empty() => {
+                    let s = text.clone();
+                    last_msg["content"] = serde_json::json!([{
+                        "type": "text",
+                        "text": s,
+                        "cache_control": { "type": "ephemeral" },
+                    }]);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let thinking_budget = options
+        .thinking_budget_tokens
+        .or_else(|| options.reasoning_effort.map(effort_to_budget_tokens));
+    let effective_max_tokens = match thinking_budget {
+        Some(budget) => max_tokens.max(budget.saturating_add(1_024)),
+        None => max_tokens.max(1),
+    };
+
     let mut payload = serde_json::json!({
         "model": model,
-        "max_tokens": max_tokens.max(1),
+        "max_tokens": effective_max_tokens,
         "stream": true,
         "messages": anthropic_messages,
     });
+    if let Some(budget) = thinking_budget {
+        payload["thinking"] = serde_json::json!({
+            "type": "enabled",
+            "budget_tokens": budget.max(1_024),
+        });
+    }
+    if let Some(temp) = options.temperature {
+        payload["temperature"] = serde_json::json!(temp);
+    }
+    if let Some(top_p) = options.top_p {
+        payload["top_p"] = serde_json::json!(top_p);
+    }
     if !system_parts.is_empty() {
-        payload["system"] = serde_json::Value::String(system_parts.join("\n\n"));
+        let joined = system_parts.join("\n\n");
+        if options.enable_prompt_caching {
+            payload["system"] = serde_json::json!([{
+                "type": "text",
+                "text": joined,
+                "cache_control": { "type": "ephemeral" },
+            }]);
+        } else {
+            payload["system"] = serde_json::Value::String(joined);
+        }
     }
     if !tools.is_empty() {
         let tool_defs: Vec<serde_json::Value> = tools
@@ -374,7 +539,8 @@ pub struct DecodedTurn {
 }
 
 /// Provider-agnostic SSE decoder held by `AgentSession` during an active stream.
-/// Build a Google Gemini native streaming request (`POST /models/{model}:streamGenerateContent?alt=sse`).
+/// Build a Google Gemini native streaming request (`POST /models/{model}:streamGenerateContent?alt=sse`)
+/// with default options.
 pub fn build_gemini_generate_content_request(
     req_id: String,
     base_url: &str,
@@ -383,6 +549,30 @@ pub fn build_gemini_generate_content_request(
     max_tokens: u32,
     messages: &[WireMessage],
     tools: &[ToolSpec],
+) -> HttpRequestSpec {
+    build_gemini_generate_content_request_with_options(
+        req_id,
+        base_url,
+        api_key,
+        model,
+        max_tokens,
+        messages,
+        tools,
+        &RequestOptions::default(),
+    )
+}
+
+/// Build a Google Gemini native streaming request with sampling, thinking budget, and JSON schema options.
+#[allow(clippy::too_many_arguments)]
+pub fn build_gemini_generate_content_request_with_options(
+    req_id: String,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    max_tokens: u32,
+    messages: &[WireMessage],
+    tools: &[ToolSpec],
+    options: &RequestOptions,
 ) -> HttpRequestSpec {
     let trimmed = base_url.trim_end_matches('/');
     let model_path = model.strip_prefix("models/").unwrap_or(model);
@@ -518,11 +708,39 @@ pub fn build_gemini_generate_content_request(
     }
     flush_fn_responses(&mut pending_fn_responses, &mut contents);
 
+    let mut gen_cfg = serde_json::json!({
+        "maxOutputTokens": max_tokens.max(1),
+    });
+    if let Some(temp) = options.temperature {
+        gen_cfg["temperature"] = serde_json::json!(temp);
+    }
+    if let Some(top_p) = options.top_p {
+        gen_cfg["topP"] = serde_json::json!(top_p);
+    }
+    if let Some(budget) = options
+        .thinking_budget_tokens
+        .or_else(|| options.reasoning_effort.map(effort_to_budget_tokens))
+    {
+        gen_cfg["thinkingConfig"] = serde_json::json!({
+            "thinkingBudget": budget,
+        });
+    }
+    if let Some(fmt) = &options.response_format {
+        match fmt {
+            ResponseFormat::Text => {}
+            ResponseFormat::JsonObject => {
+                gen_cfg["responseMimeType"] = serde_json::Value::String("application/json".into());
+            }
+            ResponseFormat::JsonSchema { schema, .. } => {
+                gen_cfg["responseMimeType"] = serde_json::Value::String("application/json".into());
+                gen_cfg["responseSchema"] = schema.clone();
+            }
+        }
+    }
+
     let mut payload = serde_json::json!({
         "contents": contents,
-        "generationConfig": {
-            "maxOutputTokens": max_tokens.max(1),
-        },
+        "generationConfig": gen_cfg,
     });
     if !system_parts.is_empty() {
         payload["systemInstruction"] = serde_json::json!({
@@ -706,10 +924,17 @@ impl OpenAiSseDecoder {
                 .get("total_tokens")
                 .and_then(|x| x.as_u64())
                 .unwrap_or(prompt + completion);
+            let cached = u
+                .get("prompt_tokens_details")
+                .and_then(|d| d.get("cached_tokens"))
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0);
             let usage = TokenUsage {
                 prompt_tokens: prompt,
                 completion_tokens: completion,
                 total_tokens: total,
+                cache_read_tokens: cached,
+                cache_creation_tokens: 0,
             };
             self.usage = Some(usage);
             out.push(StreamDelta::Usage(usage));
@@ -781,6 +1006,8 @@ pub struct AnthropicSseDecoder {
     stop_reason: Option<String>,
     input_tokens: u64,
     output_tokens: u64,
+    cache_read_tokens: u64,
+    cache_creation_tokens: u64,
     saw_usage: bool,
 }
 
@@ -857,6 +1084,8 @@ impl AnthropicSseDecoder {
             prompt_tokens: self.input_tokens,
             completion_tokens: self.output_tokens,
             total_tokens: self.input_tokens + self.output_tokens,
+            cache_read_tokens: self.cache_read_tokens,
+            cache_creation_tokens: self.cache_creation_tokens,
         });
 
         Ok(DecodedTurn {
@@ -897,6 +1126,14 @@ impl AnthropicSseDecoder {
                         u.get("input_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
                     self.output_tokens =
                         u.get("output_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+                    self.cache_read_tokens = u
+                        .get("cache_read_input_tokens")
+                        .and_then(|x| x.as_u64())
+                        .unwrap_or(0);
+                    self.cache_creation_tokens = u
+                        .get("cache_creation_input_tokens")
+                        .and_then(|x| x.as_u64())
+                        .unwrap_or(0);
                     self.saw_usage = true;
                 }
             }
@@ -1016,11 +1253,22 @@ impl AnthropicSseDecoder {
                     if let Some(output) = u.get("output_tokens").and_then(|x| x.as_u64()) {
                         self.output_tokens = output;
                     }
+                    if let Some(cr) = u.get("cache_read_input_tokens").and_then(|x| x.as_u64()) {
+                        self.cache_read_tokens = cr;
+                    }
+                    if let Some(cc) = u
+                        .get("cache_creation_input_tokens")
+                        .and_then(|x| x.as_u64())
+                    {
+                        self.cache_creation_tokens = cc;
+                    }
                     self.saw_usage = true;
                     out.push(StreamDelta::Usage(TokenUsage {
                         prompt_tokens: self.input_tokens,
                         completion_tokens: self.output_tokens,
                         total_tokens: self.input_tokens + self.output_tokens,
+                        cache_read_tokens: self.cache_read_tokens,
+                        cache_creation_tokens: self.cache_creation_tokens,
                     }));
                 }
             }
@@ -1150,10 +1398,16 @@ impl GeminiSseDecoder {
                 .get("totalTokenCount")
                 .and_then(|x| x.as_u64())
                 .unwrap_or(prompt + completion);
+            let cached = u
+                .get("cachedContentTokenCount")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0);
             let usage = TokenUsage {
                 prompt_tokens: prompt,
                 completion_tokens: completion,
                 total_tokens: total,
+                cache_read_tokens: cached,
+                cache_creation_tokens: 0,
             };
             self.usage = Some(usage);
             out.push(StreamDelta::Usage(usage));

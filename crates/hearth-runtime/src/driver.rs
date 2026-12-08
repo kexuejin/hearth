@@ -595,6 +595,13 @@ mod tests {
             compaction_keep_recent_turns: 1,
             max_compactions_per_turn: 2,
             mode: hearth_proto::SessionMode::Normal,
+            max_tool_output_bytes: 32 * 1024,
+            enable_prompt_caching: false,
+            temperature: None,
+            top_p: None,
+            reasoning_effort: None,
+            thinking_budget_tokens: None,
+            response_format: None,
             extra_headers: Vec::new(),
             tools,
         }

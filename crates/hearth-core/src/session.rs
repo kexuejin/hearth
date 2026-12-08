@@ -5,14 +5,15 @@ use crate::inbox::Inbox;
 use crate::policy::{evaluate_tool_call, ApprovalDecision};
 use crate::skill::{SkillRegistry, SKILL_TOOL_NAME};
 use crate::sse::{
-    build_anthropic_messages_request, build_gemini_generate_content_request,
-    build_openai_chat_request, ProviderKind, SseDecoder, StreamDelta, WireMessage, WireToolCall,
-    WireToolFunction,
+    build_anthropic_messages_request_with_options, build_gemini_generate_content_request_with_options,
+    build_openai_chat_request_with_options, ProviderKind, RequestOptions, SseDecoder, StreamDelta,
+    WireMessage, WireToolCall, WireToolFunction,
 };
 use hearth_proto::{
     estimate_tokens, ApprovalRequest, ContentBlock, ErrorCode, ErrorInfo, FinishReason,
-    HearthError, HttpRequestSpec, InboxKind, NextAction, RiskLevel, SessionEvent, SessionMode,
-    SessionPhase, StepOutput, TokenUsage, ToolCallRequest, ToolSpec, UserPart,
+    HearthError, HttpRequestSpec, InboxKind, NextAction, ReasoningEffort, ResponseFormat,
+    RiskLevel, SessionEvent, SessionMode, SessionPhase, StepOutput, TokenUsage, ToolCallRequest,
+    ToolSpec, UserPart,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -50,6 +51,27 @@ pub struct SessionConfig {
     /// Execution mode (`normal` or read-only `plan` mode).
     #[serde(default)]
     pub mode: SessionMode,
+    /// Maximum byte size of a single tool result sent to the model (default 32 KiB; 0 disables truncation).
+    #[serde(default = "default_max_tool_output_bytes")]
+    pub max_tool_output_bytes: usize,
+    /// Enable provider prompt caching breakpoints (e.g. Anthropic `cache_control: ephemeral`).
+    #[serde(default)]
+    pub enable_prompt_caching: bool,
+    /// Optional sampling temperature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    /// Optional nucleus sampling `top_p`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f32>,
+    /// Optional reasoning depth hint (`low` / `medium` / `high`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    /// Optional explicit thinking token budget (Anthropic `thinking.budget_tokens`, Gemini `thinkingBudget`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_budget_tokens: Option<u32>,
+    /// Optional structured output constraint (`text` / `json_object` / `json_schema`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_format: Option<ResponseFormat>,
     /// Optional extra HTTP headers attached to every provider request (e.g. `x-opencode-session`, `HTTP-Referer`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_headers: Vec<(String, String)>,
@@ -83,6 +105,10 @@ fn default_compaction_keep_recent_turns() -> u32 {
 
 fn default_max_compactions_per_turn() -> u32 {
     2
+}
+
+fn default_max_tool_output_bytes() -> usize {
+    32 * 1024
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -512,6 +538,8 @@ impl AgentSession {
             self.usage.prompt_tokens += u.prompt_tokens;
             self.usage.completion_tokens += u.completion_tokens;
             self.usage.total_tokens += u.total_tokens;
+            self.usage.cache_read_tokens += u.cache_read_tokens;
+            self.usage.cache_creation_tokens += u.cache_creation_tokens;
             if u.prompt_tokens > 0 {
                 self.last_prompt_tokens = u.prompt_tokens;
             }
@@ -1007,7 +1035,14 @@ impl AgentSession {
     }
 
     fn record_tool_result(&mut self, call_id: String, output: serde_json::Value, is_error: bool) {
-        let content_str = serde_json::to_string(&output).unwrap_or_else(|_| "{}".to_string());
+        let raw_str = serde_json::to_string(&output).unwrap_or_else(|_| "{}".to_string());
+        let content_str = if self.config.max_tool_output_bytes > 0
+            && raw_str.len() > self.config.max_tool_output_bytes
+        {
+            truncate_tool_output_head_tail(&raw_str, self.config.max_tool_output_bytes)
+        } else {
+            raw_str
+        };
         self.messages.push(WireMessage {
             role: "tool".to_string(),
             content: Some(content_str),
@@ -1029,6 +1064,8 @@ impl AgentSession {
                 prompt_tokens: self.usage.prompt_tokens + u.prompt_tokens,
                 completion_tokens: self.usage.completion_tokens + u.completion_tokens,
                 total_tokens: self.usage.total_tokens + u.total_tokens,
+                cache_read_tokens: self.usage.cache_read_tokens + u.cache_read_tokens,
+                cache_creation_tokens: self.usage.cache_creation_tokens + u.cache_creation_tokens,
             },
             None => self.usage,
         }
@@ -1099,16 +1136,25 @@ impl AgentSession {
         wire_messages: &[WireMessage],
         advertised_tools: &[ToolSpec],
     ) -> HttpRequestSpec {
+        let options = RequestOptions {
+            temperature: self.config.temperature,
+            top_p: self.config.top_p,
+            reasoning_effort: self.config.reasoning_effort,
+            thinking_budget_tokens: self.config.thinking_budget_tokens,
+            response_format: self.config.response_format.clone(),
+            enable_prompt_caching: self.config.enable_prompt_caching,
+        };
         let mut req = match self.config.provider {
-            ProviderKind::OpenAiCompatible => build_openai_chat_request(
+            ProviderKind::OpenAiCompatible => build_openai_chat_request_with_options(
                 req_id,
                 &self.config.base_url,
                 &self.config.api_key,
                 &self.config.model,
                 wire_messages,
                 advertised_tools,
+                &options,
             ),
-            ProviderKind::AnthropicMessages => build_anthropic_messages_request(
+            ProviderKind::AnthropicMessages => build_anthropic_messages_request_with_options(
                 req_id,
                 &self.config.base_url,
                 &self.config.api_key,
@@ -1116,8 +1162,9 @@ impl AgentSession {
                 self.config.max_output_tokens,
                 wire_messages,
                 advertised_tools,
+                &options,
             ),
-            ProviderKind::GeminiNative => build_gemini_generate_content_request(
+            ProviderKind::GeminiNative => build_gemini_generate_content_request_with_options(
                 req_id,
                 &self.config.base_url,
                 &self.config.api_key,
@@ -1125,6 +1172,7 @@ impl AgentSession {
                 self.config.max_output_tokens,
                 wire_messages,
                 advertised_tools,
+                &options,
             ),
         };
         if !self.config.extra_headers.is_empty() {
@@ -1255,4 +1303,30 @@ fn fallback_summary_for(dropped: &[WireMessage]) -> String {
     } else {
         lines.join("\n")
     }
+}
+
+/// UTF-8-safe head+tail truncation keeping 70% head and 20% tail when a tool result
+/// exceeds `max_bytes`.
+fn truncate_tool_output_head_tail(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes || max_bytes < 64 {
+        return s.to_string();
+    }
+    let mut head_end = (max_bytes * 7) / 10;
+    while head_end > 0 && !s.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    let tail_budget = (max_bytes * 2) / 10;
+    let mut tail_start = s.len().saturating_sub(tail_budget);
+    while tail_start < s.len() && !s.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    if tail_start <= head_end {
+        return s.to_string();
+    }
+    let omitted = tail_start - head_end;
+    format!(
+        "{}\n...[truncated {omitted} bytes]...\n{}",
+        &s[..head_end],
+        &s[tail_start..]
+    )
 }

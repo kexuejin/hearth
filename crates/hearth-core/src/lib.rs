@@ -12,7 +12,10 @@ pub use inbox::Inbox;
 pub use presets::{builtin_presets, find_preset, session_config_from_preset, ProviderPreset};
 pub use session::{AgentSession, SessionConfig, ASK_USER_TOOL_NAME};
 pub use skill::{parse_frontmatter, SkillEntry, SkillFrontmatter, SkillRegistry, SKILL_TOOL_NAME};
-pub use sse::{AnthropicSseDecoder, GeminiSseDecoder, OpenAiSseDecoder, ProviderKind, SseDecoder};
+pub use sse::{
+    AnthropicSseDecoder, GeminiSseDecoder, OpenAiSseDecoder, ProviderKind, RequestOptions,
+    SseDecoder,
+};
 
 #[cfg(test)]
 mod tests {
@@ -34,6 +37,13 @@ mod tests {
             compaction_keep_recent_turns: 2,
             max_compactions_per_turn: 2,
             mode: hearth_proto::SessionMode::Normal,
+            max_tool_output_bytes: 32 * 1024,
+            enable_prompt_caching: false,
+            temperature: None,
+            top_p: None,
+            reasoning_effort: None,
+            thinking_budget_tokens: None,
+            response_format: None,
             extra_headers: Vec::new(),
             tools: vec![
                 ToolSpec {
@@ -571,5 +581,132 @@ mod tests {
 
         s.set_mode(hearth_proto::SessionMode::Normal);
         assert_eq!(s.mode(), hearth_proto::SessionMode::Normal);
+    }
+
+    #[test]
+    fn prompt_caching_thinking_budget_and_structured_output_encode_across_providers() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": { "ok": { "type": "boolean" } },
+            "required": ["ok"]
+        });
+
+        // 1) Anthropic: cache_control breakpoints + thinking.budget_tokens + cache usage decoding.
+        let mut ant_cfg = test_config();
+        ant_cfg.provider = ProviderKind::AnthropicMessages;
+        ant_cfg.enable_prompt_caching = true;
+        ant_cfg.thinking_budget_tokens = Some(2_048);
+        ant_cfg.temperature = Some(0.2);
+        let mut ant = AgentSession::new(ant_cfg);
+        ant.push_user_message("analyze".into());
+        let ant_req = match ant.step().action {
+            NextAction::SendHttp { request } => request,
+            other => panic!("expected SendHttp, got {other:?}"),
+        };
+        let ant_body: serde_json::Value = serde_json::from_str(&ant_req.body).unwrap();
+        assert_eq!(ant_body["system"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(
+            ant_body["messages"][0]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert_eq!(ant_body["thinking"]["budget_tokens"], 2_048);
+
+        let ant_sse = concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":100,\"output_tokens\":0,\"cache_read_input_tokens\":80,\"cache_creation_input_tokens\":20}}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"ok\"}}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":10}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        ant.feed_sse_bytes(&ant_req.req_id, ant_sse.as_bytes());
+        ant.finish_http(&ant_req.req_id, 200, None);
+        match ant.step().action {
+            NextAction::Done { usage, .. } => {
+                assert_eq!(usage.cache_read_tokens, 80);
+                assert_eq!(usage.cache_creation_tokens, 20);
+            }
+            other => panic!("expected Done, got {other:?}"),
+        }
+
+        // 2) OpenAI: reasoning_effort + json_schema + cached_tokens decoding.
+        let mut oai_cfg = test_config();
+        oai_cfg.reasoning_effort = Some(hearth_proto::ReasoningEffort::High);
+        oai_cfg.response_format = Some(hearth_proto::ResponseFormat::JsonSchema {
+            name: "result".into(),
+            schema: schema.clone(),
+            strict: true,
+        });
+        let mut oai = AgentSession::new(oai_cfg);
+        oai.push_user_message("json please".into());
+        let oai_req = match oai.step().action {
+            NextAction::SendHttp { request } => request,
+            other => panic!("expected SendHttp, got {other:?}"),
+        };
+        let oai_body: serde_json::Value = serde_json::from_str(&oai_req.body).unwrap();
+        assert_eq!(oai_body["reasoning_effort"], "high");
+        assert_eq!(oai_body["response_format"]["type"], "json_schema");
+
+        let oai_sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"ok\\\":true}\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":5,\"total_tokens\":55,\"prompt_tokens_details\":{\"cached_tokens\":32}}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        oai.feed_sse_bytes(&oai_req.req_id, oai_sse.as_bytes());
+        oai.finish_http(&oai_req.req_id, 200, None);
+        match oai.step().action {
+            NextAction::Done { usage, .. } => assert_eq!(usage.cache_read_tokens, 32),
+            other => panic!("expected Done, got {other:?}"),
+        }
+
+        // 3) Gemini: thinkingBudget + responseMimeType + responseSchema + cachedContentTokenCount.
+        let mut gem_cfg = test_config();
+        gem_cfg.provider = ProviderKind::GeminiNative;
+        gem_cfg.reasoning_effort = Some(hearth_proto::ReasoningEffort::Medium);
+        gem_cfg.response_format = Some(hearth_proto::ResponseFormat::JsonSchema {
+            name: "result".into(),
+            schema,
+            strict: true,
+        });
+        let mut gem = AgentSession::new(gem_cfg);
+        gem.push_user_message("json please".into());
+        let gem_req = match gem.step().action {
+            NextAction::SendHttp { request } => request,
+            other => panic!("expected SendHttp, got {other:?}"),
+        };
+        let gem_body: serde_json::Value = serde_json::from_str(&gem_req.body).unwrap();
+        assert_eq!(gem_body["generationConfig"]["thinkingConfig"]["thinkingBudget"], 4_096);
+        assert_eq!(gem_body["generationConfig"]["responseMimeType"], "application/json");
+        assert!(gem_body["generationConfig"]["responseSchema"]["properties"]["ok"].is_object());
+    }
+
+    #[test]
+    fn oversized_tool_output_is_head_tail_truncated_safely_at_utf8_boundary() {
+        let mut cfg = test_config();
+        cfg.max_tool_output_bytes = 512;
+        let mut s = AgentSession::new(cfg);
+        s.push_user_message("read huge note".into());
+        let req1 = match s.step().action {
+            NextAction::SendHttp { request } => request,
+            other => panic!("expected SendHttp, got {other:?}"),
+        };
+        let sse1 = concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c_big\",\"type\":\"function\",\"function\":{\"name\":\"read_note\",\"arguments\":\"{\\\"id\\\":\\\"1\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        s.feed_sse_bytes(&req1.req_id, sse1.as_bytes());
+        s.finish_http(&req1.req_id, 200, None);
+        assert!(matches!(s.step().action, NextAction::RunTools { .. }));
+
+        let huge_payload = format!(
+            "{{\"head\":\"HEAD_MARKER\",\"body\":\"{}\",\"tail\":\"TAIL_MARKER\"}}",
+            "火".repeat(1_000)
+        );
+        s.submit_tool_result("c_big", huge_payload, false);
+        let req2 = match s.step().action {
+            NextAction::SendHttp { request } => request,
+            other => panic!("expected SendHttp after tool result, got {other:?}"),
+        };
+        assert!(req2.body.contains("HEAD_MARKER"));
+        assert!(req2.body.contains("TAIL_MARKER"));
+        assert!(req2.body.contains("truncated"));
+        assert!(req2.body.len() < 2_000, "tool output must be truncated: {}", req2.body.len());
     }
 }

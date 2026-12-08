@@ -37,17 +37,16 @@ impl JsonlPersistence {
         self.root.join(format!("{safe}.jsonl"))
     }
 
-    /// Append one `SessionEvent` as a single JSON line and flush.
+    /// Append one `SessionEvent` as a single redacted JSON line and flush.
     pub fn append_event(&self, session_id: &str, event: &SessionEvent) -> std::io::Result<()> {
         let path = self.session_path(session_id);
         let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-        let line = serde_json::to_string(event)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let line = serialize_redacted_event(event)?;
         writeln!(file, "{line}")?;
         file.flush()
     }
 
-    /// Append a batch of `SessionEvent`s atomically per line and flush once.
+    /// Append a batch of `SessionEvent`s atomically per redacted line and flush once.
     pub fn append_events(&self, session_id: &str, events: &[SessionEvent]) -> std::io::Result<()> {
         if events.is_empty() {
             return Ok(());
@@ -55,8 +54,7 @@ impl JsonlPersistence {
         let path = self.session_path(session_id);
         let mut file = OpenOptions::new().create(true).append(true).open(path)?;
         for event in events {
-            let line = serde_json::to_string(event)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            let line = serialize_redacted_event(event)?;
             writeln!(file, "{line}")?;
         }
         file.flush()
@@ -232,10 +230,101 @@ impl SessionIndex {
     }
 }
 
+/// Redact common API keys and bearer tokens from text before writing to disk logs.
+pub fn redact_sensitive_text(input: &str) -> String {
+    let mut out = input.to_string();
+    for prefix in [
+        "sk-ant-",
+        "sk-proj-",
+        "sk-or-v1-",
+        "sk-",
+        "AIza",
+        "ghp_",
+        "gho_",
+        "Bearer ",
+        "bearer ",
+    ] {
+        out = redact_token_after_prefix(&out, prefix);
+    }
+    out
+}
+
+fn redact_token_after_prefix(input: &str, prefix: &str) -> String {
+    let mut result = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(idx) = rest.find(prefix) {
+        result.push_str(&rest[..idx]);
+        let after = &rest[idx + prefix.len()..];
+        let tok_len = after
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            .count();
+        if tok_len >= 8 {
+            if prefix.eq_ignore_ascii_case("bearer ") {
+                result.push_str(prefix);
+            }
+            result.push_str("[REDACTED]");
+            rest = &after[tok_len..];
+        } else {
+            result.push_str(prefix);
+            rest = after;
+        }
+    }
+    result.push_str(rest);
+    result
+}
+
+fn redact_json_value(val: &mut serde_json::Value) {
+    match val {
+        serde_json::Value::String(s) => {
+            *s = redact_sensitive_text(s);
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                redact_json_value(item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for v in map.values_mut() {
+                redact_json_value(v);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn serialize_redacted_event(event: &SessionEvent) -> std::io::Result<String> {
+    let mut val = serde_json::to_value(event)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    redact_json_value(&mut val);
+    serde_json::to_string(&val)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hearth_proto::FinishReason;
+    use hearth_proto::{ErrorCode, ErrorInfo, FinishReason};
+
+    #[test]
+    fn jsonl_persistence_redacts_api_keys_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JsonlPersistence::open(dir.path()).unwrap();
+        let ev = SessionEvent::Error {
+            error: ErrorInfo::new(
+                ErrorCode::AuthFailed,
+                "rejected Bearer sk-proj-secret1234567890 and AIzaSyD1234567890abcd",
+            ),
+        };
+        store.append_event("sess_redact", &ev).unwrap();
+        let raw = std::fs::read_to_string(store.session_path("sess_redact")).unwrap();
+        assert!(!raw.contains("sk-proj-secret1234567890"), "{raw}");
+        assert!(!raw.contains("AIzaSyD1234567890abcd"), "{raw}");
+        assert!(raw.contains("[REDACTED]"), "{raw}");
+
+        let loaded = store.read_events("sess_redact").unwrap();
+        assert_eq!(loaded.len(), 1);
+    }
 
     #[test]
     fn jsonl_persistence_appends_reads_and_ignores_torn_trailing_line() {

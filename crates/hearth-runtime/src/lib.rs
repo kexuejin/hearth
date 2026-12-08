@@ -9,7 +9,7 @@ pub mod workspace;
 
 pub use driver::{CancelToken, HostCallbacks, RuntimeConfig, RuntimeDriver};
 pub use mcp::McpStdioClient;
-pub use persistence::{JsonlPersistence, SessionIndex, SessionRecord};
+pub use persistence::{redact_sensitive_text, JsonlPersistence, SessionIndex, SessionRecord};
 pub use skill_fs::{default_skill_roots, scan_skill_roots, ScannedSkill, SkillLock, SkillScanReport};
 pub use tools::{RuntimeTool, ToolRouter};
 pub use workspace::{
