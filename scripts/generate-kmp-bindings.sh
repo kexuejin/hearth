@@ -50,7 +50,7 @@ gobley-uniffi-bindgen --library --crate hearth_uniffi \
 mkdir -p "$OUT/nativeInterop"
 cat <<'EOF' > "$OUT/nativeInterop/hearth_uniffi.def"
 headers = hearth_uniffi.h
-package = uniffi.hearth_uniffi.cinterop
+package = hearth_uniffi.cinterop
 staticLibraries = libhearth_uniffi.a
 EOF
 

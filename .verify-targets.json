@@ -35,6 +35,41 @@
       "timeout": 600,
       "commands": [["/Volumes/Kapp/source/tenon/gradlew", ":jvmTest", "--offline", "--console=plain"]]
     },
+    "publish_kmp_local": {
+      "description": "Publish hearth-kmp common/JVM/Android artifacts to Maven Local (~/.m2).",
+      "cwd": "bindings/hearth-kmp",
+      "timeout": 600,
+      "commands": [["/Volumes/Kapp/source/tenon/gradlew", "publishKotlinMultiplatformPublicationToMavenLocal", "publishJvmPublicationToMavenLocal", "publishAndroidPublicationToMavenLocal", "--offline", "--console=plain"]]
+    },
+    "check_cross_env": {
+      "description": "Check host rustup targets, cargo-ndk, Android NDK, and Xcode iOS SDKs.",
+      "timeout": 60,
+      "commands": [["bash", "-lc", "echo '=== RUST ==='; which cargo rustc rustup cargo-ndk || true; rustup target list --installed || true; echo '=== ANDROID ==='; echo ANDROID_HOME=${ANDROID_HOME:-$HOME/Library/Android/sdk}; ls -d \"${ANDROID_HOME:-$HOME/Library/Android/sdk}/ndk/\"* 2>/dev/null || echo NO_NDK; echo '=== XCODE ==='; xcode-select -p || true; xcrun --sdk iphoneos --show-sdk-path || true; xcrun --sdk iphonesimulator --show-sdk-path || true"]]
+    },
+    "build_android_so": {
+      "description": "Build Android arm64-v8a libhearth_uniffi.so into hearth-kmp jniLibs via cargo-ndk.",
+      "timeout": 600,
+      "commands": [["bash", "-lc", "export ANDROID_HOME=\"${ANDROID_HOME:-$HOME/Library/Android/sdk}\"; cargo ndk -t arm64-v8a -o bindings/hearth-kmp/src/androidMain/jniLibs build --release -p hearth-uniffi --lib && ls -lh bindings/hearth-kmp/src/androidMain/jniLibs/arm64-v8a/libhearth_uniffi.so"]]
+    },
+    "build_ios_libs": {
+      "description": "Build iOS device & simulator arm64 libhearth_uniffi.a static libraries.",
+      "timeout": 600,
+      "commands": [
+        ["cargo", "build", "--release", "-p", "hearth-uniffi", "--lib", "--target", "aarch64-apple-ios"],
+        ["cargo", "build", "--release", "-p", "hearth-uniffi", "--lib", "--target", "aarch64-apple-ios-sim"]
+      ]
+    },
+    "build_xcframework": {
+      "description": "Build HearthFFI.xcframework and Swift UniFFI bindings.",
+      "timeout": 600,
+      "commands": [["bash", "scripts/build-xcframework.sh"]]
+    },
+    "publish_kmp_all_local": {
+      "description": "Publish all hearth-kmp targets (common/JVM/Android/iOS) to Maven Local (~/.m2).",
+      "cwd": "bindings/hearth-kmp",
+      "timeout": 600,
+      "commands": [["/Volumes/Kapp/source/tenon/gradlew", "publishToMavenLocal", "--offline", "--console=plain"]]
+    },
     "test_node": {
       "description": "Build hearth-node N-API cdylib and run Node.js smoke check.",
       "timeout": 600,
