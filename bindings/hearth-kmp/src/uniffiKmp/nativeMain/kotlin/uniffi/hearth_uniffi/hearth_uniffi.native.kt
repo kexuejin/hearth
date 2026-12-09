@@ -1269,6 +1269,8 @@ internal typealias UniffiForeignFutureCompleteVoid = hearth_uniffi.cinterop.Unif
 
 
 
+
+
 internal object UniffiLib {
     init {
     }
@@ -1474,6 +1476,15 @@ internal object UniffiLib {
         uniffiCallStatus: UniffiRustCallStatus,
     ): RustBufferByValue = hearth_uniffi.cinterop.uniffi_hearth_uniffi_fn_method_hearthsession_snapshot_json(
         `ptr`,
+        uniffiCallStatus,
+    )
+    fun uniffi_hearth_uniffi_fn_method_hearthsession_spawn_subagent_json(
+        `ptr`: Pointer?,
+        `specJson`: RustBufferByValue,
+        uniffiCallStatus: UniffiRustCallStatus,
+    ): Pointer? = hearth_uniffi.cinterop.uniffi_hearth_uniffi_fn_method_hearthsession_spawn_subagent_json(
+        `ptr`,
+        `specJson`,
         uniffiCallStatus,
     )
     fun uniffi_hearth_uniffi_fn_method_hearthsession_steer(
@@ -2011,6 +2022,9 @@ internal object UniffiLib {
     )
     fun uniffi_hearth_uniffi_checksum_method_hearthsession_snapshot_json(
     ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_snapshot_json(
+    )
+    fun uniffi_hearth_uniffi_checksum_method_hearthsession_spawn_subagent_json(
+    ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_spawn_subagent_json(
     )
     fun uniffi_hearth_uniffi_checksum_method_hearthsession_steer(
     ): Short = hearth_uniffi.cinterop.uniffi_hearth_uniffi_checksum_method_hearthsession_steer(
@@ -2627,6 +2641,22 @@ public actual open class HearthSession: Disposable, HearthSessionInterface {
                     uniffiRustCallStatus,
                 )
             }
+        })
+    }
+
+    /**
+     * Spawn an isolated child `HearthSession` from a JSON-encoded `SubagentSpec`.
+     */
+    @Throws(HearthFfiException::class)
+    public actual override fun `spawnSubagentJson`(`specJson`: kotlin.String): HearthSession {
+        return FfiConverterTypeHearthSession.lift(callWithPointer {
+            uniffiRustCallWithError(HearthFfiExceptionErrorHandler) { uniffiRustCallStatus ->
+                UniffiLib.uniffi_hearth_uniffi_fn_method_hearthsession_spawn_subagent_json(
+                    it,
+                    FfiConverterString.lower(`specJson`),
+                    uniffiRustCallStatus,
+                )
+            }!!
         })
     }
 

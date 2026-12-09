@@ -119,6 +119,20 @@ data class SessionMetrics(
 )
 
 @Serializable
+data class SubagentSpec(
+    val role: String,
+    @SerialName("system_prompt") val systemPrompt: String,
+    val provider: String? = null,
+    @SerialName("base_url") val baseUrl: String? = null,
+    @SerialName("api_key") val apiKey: String? = null,
+    val model: String? = null,
+    @SerialName("allowed_tools") val allowedTools: List<String>? = null,
+    @SerialName("max_turns") val maxTurns: Int? = null,
+    @SerialName("max_cost_usd") val maxCostUsd: Double? = null,
+    val mode: SessionMode? = null,
+)
+
+@Serializable
 data class SessionConfig(
     val provider: String = "open_ai_compatible",
     @SerialName("base_url") val baseUrl: String,

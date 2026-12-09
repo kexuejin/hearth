@@ -152,6 +152,18 @@ pub enum SessionEvent {
         checkpoint_id: String,
         message_count: usize,
     },
+    SubagentSpawned {
+        subagent_id: String,
+        role: String,
+        task: String,
+    },
+    SubagentCompleted {
+        subagent_id: String,
+        role: String,
+        success: bool,
+        summary: String,
+        usage: TokenUsage,
+    },
     StateChanged {
         phase: SessionPhase,
     },

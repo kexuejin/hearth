@@ -678,6 +678,52 @@ impl HearthNodeSession {
         serde_json::to_string(&metrics).map_err(|e| Error::from_reason(e.to_string()))
     }
 
+    /// Attach built-in `memory_search`, `memory_save`, and `memory_delete` tools backed by `store`.
+    #[napi]
+    pub async fn attach_memory_store(
+        &self,
+        store: &HearthMemoryStore,
+        default_namespace: Option<String>,
+    ) -> Result<()> {
+        let mut router = self.router.lock().await;
+        router.register_memory_tools(store.inner.clone(), default_namespace);
+        let specs = router.tool_specs();
+        self.session.lock().await.set_tools(specs);
+        Ok(())
+    }
+
+    /// Enable the built-in `delegate_task` multi-agent tool with a JSON array of `SubagentSpec` roles.
+    #[napi]
+    pub async fn enable_subagent_delegation_json(
+        &self,
+        roles_json: String,
+        max_depth: Option<u32>,
+        max_concurrent: Option<u32>,
+    ) -> Result<()> {
+        let roles: Vec<hearth_core::SubagentSpec> = serde_json::from_str(&roles_json)
+            .map_err(|e| Error::new(Status::InvalidArg, format!("invalid SubagentSpec array: {e}")))?;
+        let parent_cfg = self.session.lock().await.config().clone();
+        let child_router = Arc::new(ToolRouter::new());
+        let mut orch = hearth_runtime::SubagentOrchestrator::new(
+            parent_cfg,
+            child_router,
+            self.driver.clone(),
+        )
+        .with_limits(
+            max_depth.unwrap_or(2),
+            max_concurrent.unwrap_or(4) as usize,
+        );
+        for spec in roles {
+            orch.register_role(spec);
+        }
+        let tool = Arc::new(orch).into_delegate_tool();
+        let mut router = self.router.lock().await;
+        router.register_local(tool);
+        let specs = router.tool_specs();
+        self.session.lock().await.set_tools(specs);
+        Ok(())
+    }
+
     /// Serialize the full session state to JSON.
     #[napi]
     pub async fn snapshot_json(&self) -> Result<String> {
@@ -702,5 +748,85 @@ impl HearthNodeSession {
                 owned.shutdown().await;
             }
         }
+    }
+}
+
+/// Persistent SQLite FTS5 + vector hybrid memory store exported to Node.js.
+#[napi]
+pub struct HearthMemoryStore {
+    inner: Arc<hearth_runtime::MemoryStore>,
+}
+
+#[napi]
+impl HearthMemoryStore {
+    /// Open or create a persistent SQLite memory database at `dbPath`.
+    #[napi(factory)]
+    pub fn open(db_path: String) -> Result<Self> {
+        let store = hearth_runtime::MemoryStore::open(std::path::Path::new(&db_path))
+            .map_err(|e| Error::from_reason(e.to_string()))?;
+        Ok(Self {
+            inner: Arc::new(store),
+        })
+    }
+
+    /// Open an ephemeral in-memory SQLite memory store.
+    #[napi(factory)]
+    pub fn open_in_memory() -> Result<Self> {
+        let store = hearth_runtime::MemoryStore::open_in_memory()
+            .map_err(|e| Error::from_reason(e.to_string()))?;
+        Ok(Self {
+            inner: Arc::new(store),
+        })
+    }
+
+    /// Insert or update a JSON-encoded `MemoryEntry`.
+    #[napi]
+    pub fn upsert_json(&self, entry_json: String) -> Result<()> {
+        let entry: hearth_runtime::MemoryEntry = serde_json::from_str(&entry_json)
+            .map_err(|e| Error::new(Status::InvalidArg, format!("invalid MemoryEntry: {e}")))?;
+        self.inner
+            .upsert(&entry)
+            .map_err(|e| Error::from_reason(e.to_string()))
+    }
+
+    /// Search memories using FTS5 BM25 + optional dense vector cosine similarity (RRF hybrid).
+    #[napi]
+    pub fn search_hybrid_json(
+        &self,
+        query: String,
+        query_embedding: Option<Vec<f64>>,
+        namespace: Option<String>,
+        limit: Option<u32>,
+    ) -> Result<String> {
+        let emb_f32: Option<Vec<f32>> =
+            query_embedding.map(|v| v.into_iter().map(|x| x as f32).collect());
+        let hits = self
+            .inner
+            .search_hybrid(
+                &query,
+                emb_f32.as_deref(),
+                namespace.as_deref(),
+                limit.unwrap_or(8) as usize,
+            )
+            .map_err(|e| Error::from_reason(e.to_string()))?;
+        serde_json::to_string(&hits).map_err(|e| Error::from_reason(e.to_string()))
+    }
+
+    /// Delete a memory entry by ID.
+    #[napi]
+    pub fn delete(&self, id: String) -> Result<bool> {
+        self.inner
+            .delete(&id)
+            .map_err(|e| Error::from_reason(e.to_string()))
+    }
+
+    /// List recent memories as a JSON array.
+    #[napi]
+    pub fn list_json(&self, namespace: Option<String>, limit: Option<u32>) -> Result<String> {
+        let entries = self
+            .inner
+            .list(namespace.as_deref(), limit.unwrap_or(50) as usize)
+            .map_err(|e| Error::from_reason(e.to_string()))?;
+        serde_json::to_string(&entries).map_err(|e| Error::from_reason(e.to_string()))
     }
 }

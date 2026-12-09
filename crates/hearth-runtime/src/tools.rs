@@ -96,6 +96,24 @@ impl ToolRouter {
         self.local.remove(name).is_some()
     }
 
+    /// Register the built-in `memory_search`, `memory_save`, and `memory_delete` tools
+    /// backed by a shared [`crate::memory::MemoryStore`].
+    pub fn register_memory_tools(
+        &mut self,
+        store: Arc<crate::memory::MemoryStore>,
+        default_namespace: Option<String>,
+    ) {
+        self.register_local(Arc::new(crate::memory::MemorySearchTool::new(
+            store.clone(),
+            default_namespace.clone(),
+        )));
+        self.register_local(Arc::new(crate::memory::MemorySaveTool::new(
+            store.clone(),
+            default_namespace,
+        )));
+        self.register_local(Arc::new(crate::memory::MemoryDeleteTool::new(store)));
+    }
+
     /// Discover and register all tools from a connected stdio `McpStdioClient`.
     pub async fn register_mcp_client(
         &mut self,

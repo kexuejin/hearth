@@ -16,7 +16,8 @@ pub use policy::{evaluate_tool_call, evaluate_tool_call_with_rules, ApprovalDeci
 pub use presets::{builtin_presets, find_preset, session_config_from_preset, ProviderPreset};
 pub use pricing::{estimate_cost_usd, lookup_model_pricing, ModelPricing, SessionMetrics};
 pub use session::{
-    AgentSession, CheckpointSummary, FallbackProfile, SessionConfig, ASK_USER_TOOL_NAME,
+    AgentSession, CheckpointSummary, FallbackProfile, SessionConfig, SubagentSpec,
+    ASK_USER_TOOL_NAME, DELEGATE_TASK_TOOL_NAME,
 };
 pub use skill::{parse_frontmatter, SkillEntry, SkillFrontmatter, SkillRegistry, SKILL_TOOL_NAME};
 pub use sse::{
@@ -1015,5 +1016,49 @@ mod tests {
             SessionEvent::ToolCallCompleted { call_id, output, is_error: false }
             if call_id == "c_mod" && output["audited"] == serde_json::json!(true)
         )));
+    }
+
+    #[test]
+    fn spawn_subagent_inherits_provider_filters_tools_and_isolates_history() {
+        let mut parent_cfg = test_config();
+        parent_cfg.tools.push(AgentSession::delegate_task_tool_spec());
+        let mut parent = AgentSession::new(parent_cfg);
+        parent.push_user_message("parent secret context".into());
+        let req = match parent.step().action {
+            NextAction::SendHttp { request } => request,
+            other => panic!("expected SendHttp, got {other:?}"),
+        };
+        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"parent ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        parent.feed_sse_bytes(&req.req_id, sse.as_bytes());
+        parent.finish_http(&req.req_id, 200, None);
+        assert!(matches!(parent.step().action, NextAction::Done { .. }));
+
+        let mut child = parent.spawn_subagent(SubagentSpec {
+            role: "researcher".into(),
+            system_prompt: "You are a focused researcher.".into(),
+            provider: None,
+            base_url: None,
+            api_key: None,
+            model: Some("gpt-4o-mini".into()),
+            allowed_tools: Some(vec!["read_note".into()]),
+            max_turns: Some(3),
+            max_cost_usd: Some(0.05),
+            mode: Some(hearth_proto::SessionMode::Plan),
+        });
+        assert_eq!(child.active_model(), "gpt-4o-mini");
+        assert_eq!(child.mode(), hearth_proto::SessionMode::Plan);
+        assert_eq!(child.config().tools.len(), 1);
+        assert_eq!(child.config().tools[0].name, "read_note");
+
+        child.push_user_message("investigate bug".into());
+        let child_req = match child.step().action {
+            NextAction::SendHttp { request } => request,
+            other => panic!("expected child SendHttp, got {other:?}"),
+        };
+        assert!(child_req.body.contains("You are a focused researcher."));
+        assert!(child_req.body.contains("investigate bug"));
+        assert!(!child_req.body.contains("parent secret context"));
+        assert!(!child_req.body.contains("delete_note"));
+        assert!(!child_req.body.contains(DELEGATE_TASK_TOOL_NAME));
     }
 }

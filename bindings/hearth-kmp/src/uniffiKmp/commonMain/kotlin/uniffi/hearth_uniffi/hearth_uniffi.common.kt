@@ -225,6 +225,12 @@ public interface HearthSessionInterface {
     public fun `snapshotJson`(): kotlin.String
     
     /**
+     * Spawn an isolated child `HearthSession` from a JSON-encoded `SubagentSpec`.
+     */
+    @Throws(HearthFfiException::class)
+    public fun `spawnSubagentJson`(`specJson`: kotlin.String): HearthSession
+    
+    /**
      * Enqueue a step-boundary steer message ("change course NOW").
      */
     @Throws(HearthFfiException::class)
@@ -401,6 +407,12 @@ public expect open class HearthSession: Disposable, HearthSessionInterface {
      */
     @Throws(HearthFfiException::class)
     public override fun `snapshotJson`(): kotlin.String
+    
+    /**
+     * Spawn an isolated child `HearthSession` from a JSON-encoded `SubagentSpec`.
+     */
+    @Throws(HearthFfiException::class)
+    public override fun `spawnSubagentJson`(`specJson`: kotlin.String): HearthSession
     
     /**
      * Enqueue a step-boundary steer message ("change course NOW").

@@ -192,6 +192,8 @@ void uniffi_hearth_uniffi_fn_method_hearthsession_set_mode(void * ptr, RustBuffe
 );
 RustBuffer uniffi_hearth_uniffi_fn_method_hearthsession_snapshot_json(void * ptr, UniffiRustCallStatus *_Nonnull out_status
 );
+void * uniffi_hearth_uniffi_fn_method_hearthsession_spawn_subagent_json(void * ptr, RustBuffer specJson, UniffiRustCallStatus *_Nonnull out_status
+);
 void uniffi_hearth_uniffi_fn_method_hearthsession_steer(void * ptr, RustBuffer message, UniffiRustCallStatus *_Nonnull out_status
 );
 RustBuffer uniffi_hearth_uniffi_fn_method_hearthsession_step_json(void * ptr, UniffiRustCallStatus *_Nonnull out_status
@@ -390,6 +392,9 @@ int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_set_mode(void
     
 );
 int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_snapshot_json(void
+    
+);
+int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_spawn_subagent_json(void
     
 );
 int16_t uniffi_hearth_uniffi_checksum_method_hearthsession_steer(void

@@ -235,6 +235,18 @@ impl HearthSession {
         })
     }
 
+    /// Spawn an isolated child `HearthSession` from a JSON-encoded `SubagentSpec`.
+    pub fn spawn_subagent_json(&self, spec_json: String) -> Result<Self, HearthFfiError> {
+        let spec: hearth_core::SubagentSpec =
+            serde_json::from_str(&spec_json).map_err(|e| HearthFfiError::InvalidPayload {
+                detail: e.to_string(),
+            })?;
+        let guard = self.inner.lock().map_err(|_| HearthFfiError::Internal)?;
+        Ok(Self {
+            inner: Mutex::new(guard.spawn_subagent(spec)),
+        })
+    }
+
     /// Return a JSON-encoded `SessionMetrics` observability snapshot.
     pub fn metrics_json(&self) -> Result<String, HearthFfiError> {
         let guard = self.inner.lock().map_err(|_| HearthFfiError::Internal)?;

@@ -1009,6 +1009,8 @@ internal interface UniffiForeignFutureCompleteVoid: com.sun.jna.Callback {
 
 
 
+
+
 @Synchronized
 private fun findLibraryName(componentName: String): String {
     val libOverride = System.getProperty("uniffi.component.$componentName.libraryOverride")
@@ -1114,6 +1116,9 @@ internal object IntegrityCheckingUniffiLib : Library {
         if (uniffi_hearth_uniffi_checksum_method_hearthsession_snapshot_json() != 42596.toShort()) {
             throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
         }
+        if (uniffi_hearth_uniffi_checksum_method_hearthsession_spawn_subagent_json() != 46354.toShort()) {
+            throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+        }
         if (uniffi_hearth_uniffi_checksum_method_hearthsession_steer() != 39461.toShort()) {
             throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
         }
@@ -1209,6 +1214,9 @@ internal object IntegrityCheckingUniffiLib : Library {
     ): Short
     @JvmStatic
     external fun uniffi_hearth_uniffi_checksum_method_hearthsession_snapshot_json(
+    ): Short
+    @JvmStatic
+    external fun uniffi_hearth_uniffi_checksum_method_hearthsession_spawn_subagent_json(
     ): Short
     @JvmStatic
     external fun uniffi_hearth_uniffi_checksum_method_hearthsession_steer(
@@ -1390,6 +1398,12 @@ internal object UniffiLib : Library {
         `ptr`: Pointer?,
         uniffiCallStatus: UniffiRustCallStatus,
     ): RustBufferByValue
+    @JvmStatic
+    external fun uniffi_hearth_uniffi_fn_method_hearthsession_spawn_subagent_json(
+        `ptr`: Pointer?,
+        `specJson`: RustBufferByValue,
+        uniffiCallStatus: UniffiRustCallStatus,
+    ): Pointer?
     @JvmStatic
     external fun uniffi_hearth_uniffi_fn_method_hearthsession_steer(
         `ptr`: Pointer?,
@@ -2312,6 +2326,22 @@ public actual open class HearthSession: Disposable, HearthSessionInterface {
                     uniffiRustCallStatus,
                 )
             }
+        })
+    }
+
+    /**
+     * Spawn an isolated child `HearthSession` from a JSON-encoded `SubagentSpec`.
+     */
+    @Throws(HearthFfiException::class)
+    public actual override fun `spawnSubagentJson`(`specJson`: kotlin.String): HearthSession {
+        return FfiConverterTypeHearthSession.lift(callWithPointer {
+            uniffiRustCallWithError(HearthFfiExceptionErrorHandler) { uniffiRustCallStatus ->
+                UniffiLib.uniffi_hearth_uniffi_fn_method_hearthsession_spawn_subagent_json(
+                    it,
+                    FfiConverterString.lower(`specJson`),
+                    uniffiRustCallStatus,
+                )
+            }!!
         })
     }
 

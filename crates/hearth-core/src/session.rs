@@ -24,6 +24,42 @@ use std::sync::Arc;
 /// Built-in interactive user question tool name.
 pub const ASK_USER_TOOL_NAME: &str = "ask_user";
 
+/// Built-in multi-agent delegation tool name (`delegate_task`).
+pub const DELEGATE_TASK_TOOL_NAME: &str = "delegate_task";
+
+/// Declarative specification for spawning an isolated child `AgentSession`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SubagentSpec {
+    /// Human-readable role name (e.g. `"researcher"`, `"reviewer"`).
+    pub role: String,
+    /// System prompt governing the child session.
+    pub system_prompt: String,
+    /// Optional provider override (inherits parent's active provider if omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<ProviderKind>,
+    /// Optional base URL override (inherits parent's active base_url if omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// Optional API key override (inherits parent's active api_key if omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// Optional model override (inherits parent's active model if omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Optional tool allowlist; when `Some`, only listed tools from the parent are exposed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_tools: Option<Vec<String>>,
+    /// Optional per-turn cap override (defaults to `parent.max_turns.min(8)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_turns: Option<u32>,
+    /// Optional hard USD cost cap for the child session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd: Option<f64>,
+    /// Optional execution mode override (`Normal` or read-only `Plan`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<SessionMode>,
+}
+
 /// Secondary provider/model profile used for automatic failover on 429/5xx/transport errors.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct FallbackProfile {
@@ -413,6 +449,85 @@ impl AgentSession {
         });
         self.transition(MachineState::Idle);
         Ok(())
+    }
+
+    /// Read-only access to the session's static configuration.
+    pub fn config(&self) -> &SessionConfig {
+        &self.config
+    }
+
+    /// Standard MCP-aligned `ToolSpec` for delegating a subtask to a child `AgentSession`.
+    pub fn delegate_task_tool_spec() -> ToolSpec {
+        ToolSpec {
+            name: DELEGATE_TASK_TOOL_NAME.to_string(),
+            description: "Delegate a focused subtask to an isolated sub-agent session and return its final summary.".to_string(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "role": {
+                        "type": "string",
+                        "description": "Named sub-agent role (e.g. 'researcher', 'reviewer', 'coder')"
+                    },
+                    "task": {
+                        "type": "string",
+                        "description": "Self-contained instructions and context for the sub-agent"
+                    }
+                },
+                "required": ["role", "task"]
+            }),
+            risk: RiskLevel::ReadOnly,
+        }
+    }
+
+    /// Spawn an isolated child `AgentSession` from this session using `spec`.
+    ///
+    /// The child inherits the parent's active provider/credentials/fallback profiles,
+    /// permission rules, and skills, filters its tool list via `spec.allowed_tools`
+    /// (always excluding `delegate_task` unless explicitly allowlisted), and starts
+    /// with a clean, isolated conversation history.
+    pub fn spawn_subagent(&self, spec: SubagentSpec) -> Self {
+        let (active_provider, active_base_url, active_api_key, active_model, active_headers) =
+            self.active_endpoint();
+
+        let filtered_tools = match &spec.allowed_tools {
+            Some(allow) => self
+                .config
+                .tools
+                .iter()
+                .filter(|t| allow.iter().any(|name| name == &t.name))
+                .cloned()
+                .collect(),
+            None => self
+                .config
+                .tools
+                .iter()
+                .filter(|t| t.name != DELEGATE_TASK_TOOL_NAME)
+                .cloned()
+                .collect(),
+        };
+
+        let mut child_cfg = self.config.clone();
+        child_cfg.provider = spec.provider.unwrap_or(active_provider);
+        child_cfg.base_url = spec
+            .base_url
+            .unwrap_or_else(|| active_base_url.to_string());
+        child_cfg.api_key = spec.api_key.unwrap_or_else(|| active_api_key.to_string());
+        child_cfg.model = spec.model.unwrap_or_else(|| active_model.to_string());
+        child_cfg.extra_headers = active_headers.to_vec();
+        child_cfg.system_prompt = spec.system_prompt;
+        child_cfg.tools = filtered_tools;
+        child_cfg.max_turns = spec.max_turns.unwrap_or_else(|| self.config.max_turns.min(8));
+        if spec.max_cost_usd.is_some() {
+            child_cfg.max_cost_usd = spec.max_cost_usd;
+        }
+        if let Some(mode) = spec.mode {
+            child_cfg.mode = mode;
+        }
+
+        let mut child = Self::new(child_cfg);
+        child.skills = self.skills.clone();
+        child.session_permission_rules = self.session_permission_rules.clone();
+        child
     }
 
     /// Fork an independent `AgentSession` starting from the message state at `checkpoint_id`.
